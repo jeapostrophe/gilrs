@@ -450,7 +450,7 @@ pub struct EvCode {
 }
 
 impl EvCode {
-    fn new(page: u32, usage: u32) -> Self {
+    pub(crate) fn new(page: u32, usage: u32) -> Self {
         EvCode { page, usage }
     }
 

@@ -237,6 +237,15 @@ impl EvCode {
     }
 }
 
+#[cfg(all(target_os = "macos", not(feature = "gc-backend")))]
+impl EvCode {
+    /// The code the IOKit backend reports for the HID element with usage `usage` on usage page
+    /// `page` — so a device's descriptor can be written down without the device.
+    pub fn from_hid_usage(page: u32, usage: u32) -> Self {
+        EvCode(platform::EvCode::new(page, usage))
+    }
+}
+
 impl Display for EvCode {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

@@ -38,6 +38,47 @@ const SDL_PLATFORM_NAME: &str = "Windows";
 ))]
 const SDL_PLATFORM_NAME: &str = "Unknown";
 
+/// What a pad the database has no line for reads as: each native code the backend names, and the
+/// control it is taken to be.
+///
+/// Where a pad has two elements whose rows name one control, the earlier row wins and the later
+/// element stays unmapped, because two elements read as one control merge — pressing either
+/// presses it, and `Gamepad::is_pressed` follows only one of them. The axes come first so that an
+/// analog trigger beats a button the backend also calls that trigger.
+const DEFAULT_TABLE: &[(EvCode, AxisOrBtn)] = &[
+    (nec::AXIS_LT, AxisOrBtn::Btn(Button::LeftTrigger)),
+    (nec::AXIS_RT, AxisOrBtn::Btn(Button::RightTrigger)),
+    (nec::AXIS_LT2, AxisOrBtn::Btn(Button::LeftTrigger2)),
+    (nec::AXIS_RT2, AxisOrBtn::Btn(Button::RightTrigger2)),
+    (nec::AXIS_LSTICKX, AxisOrBtn::Axis(Axis::LeftStickX)),
+    (nec::AXIS_LSTICKY, AxisOrBtn::Axis(Axis::LeftStickY)),
+    (nec::AXIS_LEFTZ, AxisOrBtn::Axis(Axis::LeftZ)),
+    (nec::AXIS_RSTICKX, AxisOrBtn::Axis(Axis::RightStickX)),
+    (nec::AXIS_RSTICKY, AxisOrBtn::Axis(Axis::RightStickY)),
+    (nec::AXIS_RIGHTZ, AxisOrBtn::Axis(Axis::RightZ)),
+    (nec::AXIS_DPADX, AxisOrBtn::Axis(Axis::DPadX)),
+    (nec::AXIS_DPADY, AxisOrBtn::Axis(Axis::DPadY)),
+    (nec::BTN_SOUTH, AxisOrBtn::Btn(Button::South)),
+    (nec::BTN_EAST, AxisOrBtn::Btn(Button::East)),
+    (nec::BTN_C, AxisOrBtn::Btn(Button::C)),
+    (nec::BTN_NORTH, AxisOrBtn::Btn(Button::North)),
+    (nec::BTN_WEST, AxisOrBtn::Btn(Button::West)),
+    (nec::BTN_Z, AxisOrBtn::Btn(Button::Z)),
+    (nec::BTN_LT, AxisOrBtn::Btn(Button::LeftTrigger)),
+    (nec::BTN_RT, AxisOrBtn::Btn(Button::RightTrigger)),
+    (nec::BTN_LT2, AxisOrBtn::Btn(Button::LeftTrigger2)),
+    (nec::BTN_RT2, AxisOrBtn::Btn(Button::RightTrigger2)),
+    (nec::BTN_SELECT, AxisOrBtn::Btn(Button::Select)),
+    (nec::BTN_START, AxisOrBtn::Btn(Button::Start)),
+    (nec::BTN_MODE, AxisOrBtn::Btn(Button::Mode)),
+    (nec::BTN_LTHUMB, AxisOrBtn::Btn(Button::LeftThumb)),
+    (nec::BTN_RTHUMB, AxisOrBtn::Btn(Button::RightThumb)),
+    (nec::BTN_DPAD_UP, AxisOrBtn::Btn(Button::DPadUp)),
+    (nec::BTN_DPAD_DOWN, AxisOrBtn::Btn(Button::DPadDown)),
+    (nec::BTN_DPAD_LEFT, AxisOrBtn::Btn(Button::DPadLeft)),
+    (nec::BTN_DPAD_RIGHT, AxisOrBtn::Btn(Button::DPadRight)),
+];
+
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 /// Store mappings from one `EvCode` (`u16`) to another.
@@ -61,104 +102,18 @@ impl Mapping {
     }
 
     pub fn default(gamepad: &gilrs_core::Gamepad) -> Self {
-        use self::Axis as Ax;
-        use self::AxisOrBtn::*;
+        Self::default_for(gamepad.buttons(), gamepad.axes())
+    }
 
-        macro_rules! fnv_map {
-            ( $( $key:expr => $elem:expr ),* ) => {
-                {
-                    let mut map = FnvHashMap::default();
-                    $(
-                        map.insert($key, $elem);
-                    )*
-
-                    map
-                }
-            };
-        }
-
-        let mut mappings = fnv_map![
-            nec::BTN_SOUTH => Btn(Button::South),
-            nec::BTN_EAST => Btn(Button::East),
-            nec::BTN_C => Btn(Button::C),
-            nec::BTN_NORTH => Btn(Button::North),
-            nec::BTN_WEST => Btn(Button::West),
-            nec::BTN_Z => Btn(Button::Z),
-            nec::BTN_LT => Btn(Button::LeftTrigger),
-            nec::BTN_RT => Btn(Button::RightTrigger),
-            nec::BTN_LT2 => Btn(Button::LeftTrigger2),
-            nec::BTN_RT2 => Btn(Button::RightTrigger2),
-            nec::BTN_SELECT => Btn(Button::Select),
-            nec::BTN_START => Btn(Button::Start),
-            nec::BTN_MODE => Btn(Button::Mode),
-            nec::BTN_LTHUMB => Btn(Button::LeftThumb),
-            nec::BTN_RTHUMB => Btn(Button::RightThumb),
-            nec::BTN_DPAD_UP => Btn(Button::DPadUp),
-            nec::BTN_DPAD_DOWN => Btn(Button::DPadDown),
-            nec::BTN_DPAD_LEFT => Btn(Button::DPadLeft),
-            nec::BTN_DPAD_RIGHT => Btn(Button::DPadRight),
-
-            nec::AXIS_LT => Btn(Button::LeftTrigger),
-            nec::AXIS_RT => Btn(Button::RightTrigger),
-            nec::AXIS_LT2 => Btn(Button::LeftTrigger2),
-            nec::AXIS_RT2 => Btn(Button::RightTrigger2),
-
-            nec::AXIS_LSTICKX => Axis(Ax::LeftStickX),
-            nec::AXIS_LSTICKY => Axis(Ax::LeftStickY),
-            nec::AXIS_LEFTZ => Axis(Ax::LeftZ),
-            nec::AXIS_RSTICKX => Axis(Ax::RightStickX),
-            nec::AXIS_RSTICKY => Axis(Ax::RightStickY),
-            nec::AXIS_RIGHTZ => Axis(Ax::RightZ),
-            nec::AXIS_DPADX => Axis(Ax::DPadX),
-            nec::AXIS_DPADY => Axis(Ax::DPadY)
-        ];
-
-        // Remove all mappings that don't have corresponding element in gamepad. Partial fix to #83
-        let axes = [
-            nec::AXIS_DPADX,
-            nec::AXIS_DPADY,
-            nec::AXIS_LEFTZ,
-            nec::AXIS_LSTICKX,
-            nec::AXIS_LSTICKY,
-            nec::AXIS_RSTICKX,
-            nec::AXIS_RSTICKY,
-            nec::AXIS_LT,
-            nec::AXIS_LT2,
-            nec::AXIS_RT,
-            nec::AXIS_RT2,
-            nec::AXIS_RIGHTZ,
-        ];
-        let btns = [
-            nec::BTN_SOUTH,
-            nec::BTN_NORTH,
-            nec::BTN_WEST,
-            nec::BTN_WEST,
-            nec::BTN_C,
-            nec::BTN_Z,
-            nec::BTN_LT,
-            nec::BTN_LT2,
-            nec::BTN_RT,
-            nec::BTN_RT2,
-            nec::BTN_SELECT,
-            nec::BTN_START,
-            nec::BTN_MODE,
-            nec::BTN_LTHUMB,
-            nec::BTN_RTHUMB,
-            nec::BTN_DPAD_DOWN,
-            nec::BTN_DPAD_LEFT,
-            nec::BTN_DPAD_RIGHT,
-            nec::BTN_DPAD_UP,
-        ];
-
-        for axis in &axes {
-            if !gamepad.axes().contains(axis) {
-                mappings.remove(axis);
-            }
-        }
-
-        for btn in &btns {
-            if !gamepad.buttons().contains(btn) {
-                mappings.remove(btn);
+    /// The [`DEFAULT_TABLE`] over a pad with these elements: the rows for elements it has, minus
+    /// any row that would give a second element a control an earlier row already gave.
+    fn default_for(buttons: &[EvCode], axes: &[EvCode]) -> Self {
+        let mut mappings = FnvHashMap::default();
+        for &(code, target) in DEFAULT_TABLE {
+            let present = buttons.contains(&code) || axes.contains(&code);
+            if present && !mappings.contains_key(&code) && !mappings.values().any(|&t| t == target)
+            {
+                mappings.insert(code, target);
             }
         }
 
@@ -461,15 +416,21 @@ impl Display for ParseSdlMappingError {
     }
 }
 
+/// SDL mapping lines by device GUID, looked up the way SDL's `SDL_PrivateGetGamepadMappingForGUID`
+/// looks them up: the exact GUID, and failing that — for a GUID that names a vendor and a product —
+/// the first line inserted whose GUID matches with both versions masked out.
 #[derive(Debug)]
 pub struct MappingDb {
     mappings: HashMap<Uuid, String>,
+    /// Each version-masked GUID, and the first GUID inserted that masks to it.
+    first_by_versionless: HashMap<Uuid, Uuid>,
 }
 
 impl MappingDb {
     pub fn new() -> Self {
         MappingDb {
             mappings: HashMap::new(),
+            first_by_versionless: HashMap::new(),
         }
     }
 
@@ -500,21 +461,55 @@ impl MappingDb {
                 }
             }
 
-            mapping
+            let Some(uuid) = mapping
                 .split(',')
                 .next()
                 .and_then(|s| Uuid::parse_str(s).ok())
-                .and_then(|uuid| self.mappings.insert(uuid, mapping.to_owned()));
+            else {
+                continue;
+            };
+            // A re-inserted GUID's line is replaced where it stands, so it keeps its precedence.
+            if self.mappings.insert(uuid, mapping.to_owned()).is_none() {
+                self.first_by_versionless
+                    .entry(without_version(uuid))
+                    .or_insert(uuid);
+            }
         }
     }
 
     pub fn get(&self, uuid: Uuid) -> Option<&str> {
-        self.mappings.get(&uuid).map(String::as_ref)
+        let exact = self.mappings.get(&uuid);
+        let fallback = || {
+            let first = self.first_by_versionless.get(&without_version(uuid))?;
+            self.mappings.get(first)
+        };
+        exact
+            .or_else(|| uses_version(uuid).then(fallback).flatten())
+            .map(String::as_ref)
     }
 
     pub fn len(&self) -> usize {
         self.mappings.len()
     }
+}
+
+/// `guid` with its version field — bytes 12 and 13 of SDL's GUID layout — zeroed.
+fn without_version(guid: Uuid) -> Uuid {
+    let mut bytes = *guid.as_bytes();
+    bytes[12..14].fill(0);
+    Uuid::from_bytes(bytes)
+}
+
+/// Whether SDL treats `guid`'s version field as a version, and so may ignore it to find a line
+/// (`SDL_JoystickGUIDUsesVersion`): a GUID in the standard form (bus below 0x20 or virtual, zero
+/// words beside the vendor and the product) that names both, and is not an MFi GUID — byte 14
+/// `'m'` — whose version field holds a button-capability mask instead.
+fn uses_version(guid: Uuid) -> bool {
+    let b = guid.as_bytes();
+    let word = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let bus = word(0);
+    let standard = (bus < 0x20 || bus == 0xff) && word(6) == 0 && word(10) == 0;
+    standard && word(4) != 0 && word(8) != 0 && b[14] != b'm'
 }
 
 /// Stores data used to map gamepad buttons and axes.
@@ -728,5 +723,233 @@ mod tests {
             Some(TEST_STR),
             db.get(Uuid::parse_str("03000000260900008888000000010001").unwrap())
         );
+    }
+
+    /// The SDL GUID of a USB device: bus, name CRC (gilrs never computes one), vendor, 0, product,
+    /// 0, version, driver signature — little-endian, as SDL's `SDL_CreateJoystickGUID` writes it
+    /// and as the Linux and macOS backends' `create_uuid` build it.
+    fn usb_guid(vendor: u16, product: u16, version: u16) -> Uuid {
+        let mut b = [0u8; 16];
+        b[0..2].copy_from_slice(&0x03u16.to_le_bytes());
+        b[4..6].copy_from_slice(&vendor.to_le_bytes());
+        b[8..10].copy_from_slice(&product.to_le_bytes());
+        b[12..14].copy_from_slice(&version.to_le_bytes());
+        Uuid::from_bytes(b)
+    }
+
+    /// A database line for `guid` with no `platform:` field, so `MappingDb::insert` keeps it on
+    /// every platform.
+    fn line(guid: Uuid, name: &str) -> String {
+        format!("{},{},a:b0,", guid.as_simple(), name)
+    }
+
+    #[test]
+    fn a_version_the_database_lacks_falls_back_to_the_same_vendor_and_product() {
+        let listed = line(usb_guid(0x045e, 0x028e, 0x0000), "listed");
+        let mut db = MappingDb::new();
+        db.insert(&listed);
+        assert_eq!(
+            db.get(usb_guid(0x045e, 0x028e, 0x0114)),
+            Some(listed.as_str()),
+            "SDL retries a GUID that names a vendor and a product with the version masked out, \
+             so a firmware revision the database has no line for still finds its device's line",
+        );
+    }
+
+    #[test]
+    fn an_exact_version_wins_over_the_fallback() {
+        let other = line(usb_guid(0x045e, 0x028e, 0x0000), "other version");
+        let exact = line(usb_guid(0x045e, 0x028e, 0x0114), "exact version");
+        let mut db = MappingDb::new();
+        db.insert(&other);
+        db.insert(&exact);
+        assert_eq!(
+            db.get(usb_guid(0x045e, 0x028e, 0x0114)),
+            Some(exact.as_str())
+        );
+    }
+
+    #[test]
+    fn the_fallback_takes_the_first_line_inserted_as_sdl_does() {
+        let first = line(usb_guid(0x045e, 0x028e, 0x0001), "first");
+        let second = line(usb_guid(0x045e, 0x028e, 0x0000), "second");
+        let mut db = MappingDb::new();
+        db.insert(&first);
+        db.insert(&second);
+        let device = usb_guid(0x045e, 0x028e, 0x0114);
+        assert_eq!(
+            db.get(device),
+            Some(first.as_str()),
+            "SDL scans its list in insertion order and takes the first version-masked match",
+        );
+        // SDL replaces a re-added GUID's mapping where it stands, so it keeps its precedence.
+        let revised = line(usb_guid(0x045e, 0x028e, 0x0001), "first, revised");
+        db.insert(&revised);
+        assert_eq!(db.get(device), Some(revised.as_str()));
+    }
+
+    #[test]
+    fn no_fallback_without_both_a_vendor_and_a_product() {
+        let mut db = MappingDb::new();
+        db.insert(&line(usb_guid(0x0000, 0x028e, 0x0000), "no vendor"));
+        assert_eq!(db.get(usb_guid(0x0000, 0x028e, 0x0114)), None);
+    }
+
+    #[test]
+    fn no_fallback_for_an_mfi_guid_whose_version_field_is_a_capability_mask() {
+        let mfi = |version| {
+            let mut b = *usb_guid(0x045e, 0x028e, version).as_bytes();
+            b[14] = b'm';
+            Uuid::from_bytes(b)
+        };
+        let mut db = MappingDb::new();
+        db.insert(&line(mfi(0x0000), "mfi"));
+        assert_eq!(db.get(mfi(0x0114)), None);
+    }
+
+    #[test]
+    fn the_default_table_maps_nothing_a_pad_lacks() {
+        let mapping = Mapping::default_for(&[], &[]);
+        assert!(
+            mapping.mappings.is_empty(),
+            "a pad with no elements must map no code, but the default table kept {:?}",
+            mapping.mappings,
+        );
+    }
+
+    /// Each target `mapping` gives more than one code, with those codes — empty when the mapping is
+    /// one-to-one.
+    fn shared_targets(mapping: &Mapping) -> Vec<(AxisOrBtn, Vec<EvCode>)> {
+        let mut by_target: HashMap<AxisOrBtn, Vec<EvCode>> = HashMap::new();
+        for (&code, &target) in &mapping.mappings {
+            by_target.entry(target).or_default().push(code);
+        }
+        by_target
+            .into_iter()
+            .filter(|(_, codes)| codes.len() > 1)
+            .collect()
+    }
+
+    #[test]
+    fn the_default_table_never_gives_two_present_codes_one_control() {
+        // A pad with every element the table names, so nothing is pruned.
+        let every: Vec<EvCode> = DEFAULT_TABLE.iter().map(|&(code, _)| code).collect();
+        let mapping = Mapping::default_for(&every, &every);
+        assert_eq!(
+            shared_targets(&mapping),
+            vec![],
+            "two elements of one pad read as one control merge: pressing either presses it, and \
+             binding one binds the other",
+        );
+    }
+
+    #[test]
+    fn an_analog_trigger_beats_a_button_the_backend_calls_the_same_trigger() {
+        let mapping = Mapping::default_for(&[nec::BTN_LT2], &[nec::AXIS_LT2]);
+        assert_eq!(
+            (mapping.map(&nec::AXIS_LT2), mapping.map(&nec::BTN_LT2)),
+            (Some(AxisOrBtn::Btn(Button::LeftTrigger2)), None),
+        );
+    }
+
+    /// The bundled database against the element list the IOKit backend builds, so these tests
+    /// read a pad exactly as `GamepadData::new` does without the pad.
+    #[cfg(all(target_os = "macos", not(feature = "gc-backend")))]
+    mod iokit {
+        use super::*;
+
+        // HID Usage Tables: the Button page, and the Generic Desktop page whose X, Y, Z, Rx, Ry, Rz
+        // are the consecutive usages 0x30..=0x35.
+        const PAGE_GENERIC_DESKTOP: u32 = 0x01;
+        const PAGE_BUTTON: u32 = 0x09;
+        const USAGE_X: u32 = 0x30;
+
+        fn bundled() -> MappingDb {
+            let mut db = MappingDb::new();
+            db.add_included_mappings();
+            db
+        }
+
+        /// The elements of a pad `line` describes: one button per `bN` and one axis per `aN` the
+        /// line names, each list in usage order — the order `collect_axes_and_buttons` sorts them
+        /// into, which is what makes `bN` the Nth button. Its axes are taken to be X, Y, Z, Rx, Ry,
+        /// Rz, which every line read here bears out: `leftx:a0`, `lefty:a1`, `rightx:a3`,
+        /// `righty:a4`.
+        fn elements_of(line: &str) -> (Vec<EvCode>, Vec<EvCode>) {
+            let count = |kind: char| {
+                line.split(',')
+                    .filter_map(|field| field.split_once(':'))
+                    .filter_map(|(_, from)| {
+                        from.trim_start_matches(['+', '-'])
+                            .strip_prefix(kind)?
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .max()
+                    .map_or(0, |highest| highest + 1)
+            };
+            let buttons = (1..=count('b')).map(|usage| EvCode::from_hid_usage(PAGE_BUTTON, usage));
+            let axes =
+                (0..count('a')).map(|i| EvCode::from_hid_usage(PAGE_GENERIC_DESKTOP, USAGE_X + i));
+            (buttons.collect(), axes.collect())
+        }
+
+        /// The Mac line for the Xbox 360 controller (`045E:028E`), at the one version it is listed
+        /// under.
+        fn xbox_360_line(db: &MappingDb) -> &str {
+            db.get(usb_guid(0x045e, 0x028e, 0x0000))
+                .expect("the bundled database lists the 360")
+        }
+
+        #[test]
+        fn a_360_at_an_unlisted_version_reads_its_l3_as_left_thumb() {
+            let db = bundled();
+            // The arcade stick of PGM-017: a 360 clone reporting version 0x0114.
+            let line = db.get(usb_guid(0x045e, 0x028e, 0x0114)).expect(
+                "no database line for 045E:028E at version 0x0114, so the pad falls to the \
+                 default table",
+            );
+            let (buttons, axes) = elements_of(line);
+            let mapping = Mapping::parse_sdl_mapping(line, &buttons, &axes).unwrap();
+            assert_eq!(
+                mapping.map(&buttons[6]),
+                Some(AxisOrBtn::Btn(Button::LeftThumb)),
+                "HID button 7 is the 360's left stick click (`leftstick:b6`) in {line}",
+            );
+        }
+
+        #[test]
+        fn the_default_table_reads_a_360_one_to_one() {
+            let db = bundled();
+            let (buttons, axes) = elements_of(xbox_360_line(&db));
+            let mapping = Mapping::default_for(&buttons, &axes);
+            assert_eq!(
+                shared_targets(&mapping),
+                vec![],
+                "two of a 360's elements read as one control merge: pressing either presses it, \
+                 and binding one binds the other",
+            );
+        }
+
+        #[test]
+        fn the_default_table_reads_a_360_as_the_database_does() {
+            let db = bundled();
+            let line = xbox_360_line(&db);
+            let (buttons, axes) = elements_of(line);
+            let listed = Mapping::parse_sdl_mapping(line, &buttons, &axes).unwrap();
+            let default = Mapping::default_for(&buttons, &axes);
+            let disagreements: Vec<_> = buttons
+                .iter()
+                .chain(&axes)
+                .filter(|code| default.map(code) != listed.map(code))
+                .map(|code| (*code, default.map(code), listed.map(code)))
+                .collect();
+            assert_eq!(
+                disagreements,
+                vec![],
+                "(element, default table, database) for each element of a 360 the default table \
+                 reads differently from {line}",
+            );
+        }
     }
 }
