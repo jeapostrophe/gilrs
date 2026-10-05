@@ -42,22 +42,11 @@ const SDL_PLATFORM_NAME: &str = "Unknown";
 /// control it is taken to be.
 ///
 /// Where a pad has two elements whose rows name one control, the earlier row wins and the later
-/// element stays unmapped, because two elements read as one control merge — pressing either
-/// presses it, and `Gamepad::is_pressed` follows only one of them. The axes come first so that an
-/// analog trigger beats a button the backend also calls that trigger.
+/// element stays unmapped: two elements read as one control would merge. The buttons come first
+/// because a button the backend calls a trigger is one (on IOKit, buttons 7 and 8 of the
+/// DirectInput layout most unlisted pads have), while the axis it calls that trigger often is
+/// not (Z and Rz, that layout's right stick; on WGI, raw axes 3 and 4).
 const DEFAULT_TABLE: &[(EvCode, AxisOrBtn)] = &[
-    (nec::AXIS_LT, AxisOrBtn::Btn(Button::LeftTrigger)),
-    (nec::AXIS_RT, AxisOrBtn::Btn(Button::RightTrigger)),
-    (nec::AXIS_LT2, AxisOrBtn::Btn(Button::LeftTrigger2)),
-    (nec::AXIS_RT2, AxisOrBtn::Btn(Button::RightTrigger2)),
-    (nec::AXIS_LSTICKX, AxisOrBtn::Axis(Axis::LeftStickX)),
-    (nec::AXIS_LSTICKY, AxisOrBtn::Axis(Axis::LeftStickY)),
-    (nec::AXIS_LEFTZ, AxisOrBtn::Axis(Axis::LeftZ)),
-    (nec::AXIS_RSTICKX, AxisOrBtn::Axis(Axis::RightStickX)),
-    (nec::AXIS_RSTICKY, AxisOrBtn::Axis(Axis::RightStickY)),
-    (nec::AXIS_RIGHTZ, AxisOrBtn::Axis(Axis::RightZ)),
-    (nec::AXIS_DPADX, AxisOrBtn::Axis(Axis::DPadX)),
-    (nec::AXIS_DPADY, AxisOrBtn::Axis(Axis::DPadY)),
     (nec::BTN_SOUTH, AxisOrBtn::Btn(Button::South)),
     (nec::BTN_EAST, AxisOrBtn::Btn(Button::East)),
     (nec::BTN_C, AxisOrBtn::Btn(Button::C)),
@@ -77,6 +66,18 @@ const DEFAULT_TABLE: &[(EvCode, AxisOrBtn)] = &[
     (nec::BTN_DPAD_DOWN, AxisOrBtn::Btn(Button::DPadDown)),
     (nec::BTN_DPAD_LEFT, AxisOrBtn::Btn(Button::DPadLeft)),
     (nec::BTN_DPAD_RIGHT, AxisOrBtn::Btn(Button::DPadRight)),
+    (nec::AXIS_LT, AxisOrBtn::Btn(Button::LeftTrigger)),
+    (nec::AXIS_RT, AxisOrBtn::Btn(Button::RightTrigger)),
+    (nec::AXIS_LT2, AxisOrBtn::Btn(Button::LeftTrigger2)),
+    (nec::AXIS_RT2, AxisOrBtn::Btn(Button::RightTrigger2)),
+    (nec::AXIS_LSTICKX, AxisOrBtn::Axis(Axis::LeftStickX)),
+    (nec::AXIS_LSTICKY, AxisOrBtn::Axis(Axis::LeftStickY)),
+    (nec::AXIS_LEFTZ, AxisOrBtn::Axis(Axis::LeftZ)),
+    (nec::AXIS_RSTICKX, AxisOrBtn::Axis(Axis::RightStickX)),
+    (nec::AXIS_RSTICKY, AxisOrBtn::Axis(Axis::RightStickY)),
+    (nec::AXIS_RIGHTZ, AxisOrBtn::Axis(Axis::RightZ)),
+    (nec::AXIS_DPADX, AxisOrBtn::Axis(Axis::DPadX)),
+    (nec::AXIS_DPADY, AxisOrBtn::Axis(Axis::DPadY)),
 ];
 
 #[derive(Debug)]
@@ -105,8 +106,9 @@ impl Mapping {
         Self::default_for(gamepad.buttons(), gamepad.axes())
     }
 
-    /// The [`DEFAULT_TABLE`] over a pad with these elements: the rows for elements it has, minus
-    /// any row that would give a second element a control an earlier row already gave.
+    /// The [`DEFAULT_TABLE`] filtered to the elements this pad has. A code can sit in two rows as
+    /// well as a control can — on IOKit `AXIS_LT`, `AXIS_RT`, `AXIS_LEFTZ` and `AXIS_RIGHTZ` are
+    /// all usage 0 — so each code is taken once too.
     fn default_for(buttons: &[EvCode], axes: &[EvCode]) -> Self {
         let mut mappings = FnvHashMap::default();
         for &(code, target) in DEFAULT_TABLE {
@@ -478,13 +480,15 @@ impl MappingDb {
     }
 
     pub fn get(&self, uuid: Uuid) -> Option<&str> {
-        let exact = self.mappings.get(&uuid);
-        let fallback = || {
-            let first = self.first_by_versionless.get(&without_version(uuid))?;
-            self.mappings.get(first)
-        };
-        exact
-            .or_else(|| uses_version(uuid).then(fallback).flatten())
+        self.mappings
+            .get(&uuid)
+            .or_else(|| {
+                if !uses_version(uuid) {
+                    return None;
+                }
+                let first = self.first_by_versionless.get(&without_version(uuid))?;
+                self.mappings.get(first)
+            })
             .map(String::as_ref)
     }
 
@@ -796,6 +800,27 @@ mod tests {
     }
 
     #[test]
+    fn no_fallback_without_a_product() {
+        let mut db = MappingDb::new();
+        db.insert(&line(usb_guid(0x045e, 0x0000, 0x0000), "no product"));
+        assert_eq!(db.get(usb_guid(0x045e, 0x0000, 0x0114)), None);
+    }
+
+    #[test]
+    fn no_fallback_for_a_guid_not_in_the_standard_form() {
+        // A nonzero word between the vendor and the product: the GUID carries a name there, so
+        // its "version" bytes are not a version.
+        let named = |version| {
+            let mut b = *usb_guid(0x045e, 0x028e, version).as_bytes();
+            b[6] = b'x';
+            Uuid::from_bytes(b)
+        };
+        let mut db = MappingDb::new();
+        db.insert(&line(named(0x0000), "named"));
+        assert_eq!(db.get(named(0x0114)), None);
+    }
+
+    #[test]
     fn no_fallback_for_an_mfi_guid_whose_version_field_is_a_capability_mask() {
         let mfi = |version| {
             let mut b = *usb_guid(0x045e, 0x028e, version).as_bytes();
@@ -838,16 +863,15 @@ mod tests {
         assert_eq!(
             shared_targets(&mapping),
             vec![],
-            "two elements of one pad read as one control merge: pressing either presses it, and \
-             binding one binds the other",
+            "(control, its elements) for each control the default table gives two elements",
         );
     }
 
     #[test]
-    fn an_analog_trigger_beats_a_button_the_backend_calls_the_same_trigger() {
+    fn a_trigger_button_beats_an_axis_the_backend_calls_the_same_trigger() {
         let mapping = Mapping::default_for(&[nec::BTN_LT2], &[nec::AXIS_LT2]);
         assert_eq!(
-            (mapping.map(&nec::AXIS_LT2), mapping.map(&nec::BTN_LT2)),
+            (mapping.map(&nec::BTN_LT2), mapping.map(&nec::AXIS_LT2)),
             (Some(AxisOrBtn::Btn(Button::LeftTrigger2)), None),
         );
     }
@@ -858,11 +882,20 @@ mod tests {
     mod iokit {
         use super::*;
 
-        // HID Usage Tables: the Button page, and the Generic Desktop page whose X, Y, Z, Rx, Ry, Rz
-        // are the consecutive usages 0x30..=0x35.
+        // HID Usage Tables: the Button page, and the Generic Desktop page's axis usages.
         const PAGE_GENERIC_DESKTOP: u32 = 0x01;
         const PAGE_BUTTON: u32 = 0x09;
-        const USAGE_X: u32 = 0x30;
+        const X: u32 = 0x30;
+        const Y: u32 = 0x31;
+        const Z: u32 = 0x32;
+        const RX: u32 = 0x33;
+        const RY: u32 = 0x34;
+        const RZ: u32 = 0x35;
+
+        /// The axes of an Xbox 360 controller's HID descriptor.
+        const XBOX_360_AXES: [u32; 6] = [X, Y, Z, RX, RY, RZ];
+        /// The axes of a DirectInput pad's HID descriptor: the right stick is Z and Rz.
+        const DIRECTINPUT_AXES: [u32; 4] = [X, Y, Z, RZ];
 
         fn bundled() -> MappingDb {
             let mut db = MappingDb::new();
@@ -870,32 +903,37 @@ mod tests {
             db
         }
 
-        /// The elements of a pad `line` describes: one button per `bN` and one axis per `aN` the
-        /// line names, each list in usage order — the order `collect_axes_and_buttons` sorts them
-        /// into, which is what makes `bN` the Nth button. Its axes are taken to be X, Y, Z, Rx, Ry,
-        /// Rz, which every line read here bears out: `leftx:a0`, `lefty:a1`, `rightx:a3`,
-        /// `righty:a4`.
-        fn elements_of(line: &str) -> (Vec<EvCode>, Vec<EvCode>) {
-            let count = |kind: char| {
-                line.split(',')
-                    .filter_map(|field| field.split_once(':'))
-                    .filter_map(|(_, from)| {
-                        from.trim_start_matches(['+', '-'])
-                            .strip_prefix(kind)?
-                            .parse::<u32>()
-                            .ok()
-                    })
-                    .max()
-                    .map_or(0, |highest| highest + 1)
-            };
-            let buttons = (1..=count('b')).map(|usage| EvCode::from_hid_usage(PAGE_BUTTON, usage));
-            let axes =
-                (0..count('a')).map(|i| EvCode::from_hid_usage(PAGE_GENERIC_DESKTOP, USAGE_X + i));
-            (buttons.collect(), axes.collect())
+        /// The elements of a pad `line` describes, given its descriptor's axis usages: one button
+        /// per `bN` the line names, in usage order — the order `collect_axes_and_buttons` sorts
+        /// them into, which is what makes `bN` the Nth button.
+        fn elements_of(line: &str, axis_usages: &[u32]) -> (Vec<EvCode>, Vec<EvCode>) {
+            let (mut buttons, mut axes) = (0, 0);
+            let mut parser = Parser::new(line);
+            while let Some(token) = parser.next_token() {
+                match token {
+                    Ok(Token::ButtonMapping { from, .. }) => buttons = buttons.max(from + 1),
+                    Ok(Token::AxisMapping { from, .. }) => axes = axes.max(from + 1),
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                usize::from(axes),
+                axis_usages.len(),
+                "{line} names a different number of axes than the descriptor given for it",
+            );
+            let buttons = (1..=u32::from(buttons))
+                .map(|usage| EvCode::from_hid_usage(PAGE_BUTTON, usage))
+                .collect();
+            let axes = axis_usages
+                .iter()
+                .map(|&usage| EvCode::from_hid_usage(PAGE_GENERIC_DESKTOP, usage))
+                .collect();
+            (buttons, axes)
         }
 
-        /// The Mac line for the Xbox 360 controller (`045E:028E`), at the one version it is listed
-        /// under.
+        /// The Mac line for the Xbox 360 controller (`045E:028E`) at version 0 — the one that
+        /// names its guide button. (The database also lists the Steam Virtual Gamepad under the
+        /// same vendor and product at version 1, without one.)
         fn xbox_360_line(db: &MappingDb) -> &str {
             db.get(usb_guid(0x045e, 0x028e, 0x0000))
                 .expect("the bundled database lists the 360")
@@ -909,7 +947,7 @@ mod tests {
                 "no database line for 045E:028E at version 0x0114, so the pad falls to the \
                  default table",
             );
-            let (buttons, axes) = elements_of(line);
+            let (buttons, axes) = elements_of(line, &XBOX_360_AXES);
             let mapping = Mapping::parse_sdl_mapping(line, &buttons, &axes).unwrap();
             assert_eq!(
                 mapping.map(&buttons[6]),
@@ -918,37 +956,62 @@ mod tests {
             );
         }
 
+        /// What a consumer does to give such a pad its guide button back (pgm does it for its
+        /// author's stick): add the 360's version-0 line re-keyed to the pad's version, through
+        /// `GilrsBuilder::add_mappings`, which inserts before the bundled lines. The re-keyed line
+        /// is an exact match, so neither the bundled lines nor the version fallback displace it.
         #[test]
-        fn the_default_table_reads_a_360_one_to_one() {
-            let db = bundled();
-            let (buttons, axes) = elements_of(xbox_360_line(&db));
-            let mapping = Mapping::default_for(&buttons, &axes);
+        fn a_line_added_for_an_unlisted_version_reads_its_guide_button_as_mode() {
+            let at_0114 = usb_guid(0x045e, 0x028e, 0x0114);
+            let listed = xbox_360_line(&bundled()).to_owned();
+            let (_, layout) = listed.split_once(',').unwrap();
+            let added = format!("{},{layout}", at_0114.as_simple());
+
+            let mut db = MappingDb::new();
+            db.insert(&added);
+            db.add_included_mappings();
+
+            let line = db.get(at_0114).unwrap();
+            let (buttons, axes) = elements_of(line, &XBOX_360_AXES);
+            let mapping = Mapping::parse_sdl_mapping(line, &buttons, &axes).unwrap();
             assert_eq!(
-                shared_targets(&mapping),
-                vec![],
-                "two of a 360's elements read as one control merge: pressing either presses it, \
-                 and binding one binds the other",
+                mapping.map(&buttons[10]),
+                Some(AxisOrBtn::Btn(Button::Mode)),
+                "HID button 11 is the 360's guide button (`guide:b10`), but {line} does not read \
+                 it as Mode",
             );
         }
 
+        /// The DirectInput layout most unlisted Mac pads have — 69 of the bundled Mac lines put
+        /// `lefttrigger:b6,righttrigger:b7` — reads its triggers off buttons 7 and 8, not off the
+        /// right stick's Z and Rz.
         #[test]
-        fn the_default_table_reads_a_360_as_the_database_does() {
+        fn the_default_table_reads_a_directinput_pads_triggers_as_its_database_line_does() {
             let db = bundled();
-            let line = xbox_360_line(&db);
-            let (buttons, axes) = elements_of(line);
+            // Logitech F310 in DirectInput mode.
+            let line = db
+                .get(usb_guid(0x046d, 0xc216, 0x0000))
+                .expect("the bundled database lists the F310");
+            let (buttons, axes) = elements_of(line, &DIRECTINPUT_AXES);
             let listed = Mapping::parse_sdl_mapping(line, &buttons, &axes).unwrap();
             let default = Mapping::default_for(&buttons, &axes);
-            let disagreements: Vec<_> = buttons
-                .iter()
-                .chain(&axes)
-                .filter(|code| default.map(code) != listed.map(code))
-                .map(|code| (*code, default.map(code), listed.map(code)))
-                .collect();
+            let triggers = [
+                AxisOrBtn::Btn(Button::LeftTrigger2),
+                AxisOrBtn::Btn(Button::RightTrigger2),
+            ];
+            let read = |mapping: &Mapping| {
+                buttons
+                    .iter()
+                    .chain(&axes)
+                    .filter(|code| mapping.map(code).is_some_and(|t| triggers.contains(&t)))
+                    .map(|code| (*code, mapping.map(code)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(read(&listed).len(), 2, "{line} names both triggers");
             assert_eq!(
-                disagreements,
-                vec![],
-                "(element, default table, database) for each element of a 360 the default table \
-                 reads differently from {line}",
+                read(&default),
+                read(&listed),
+                "(element, control) for each trigger the default table reads, against {line}",
             );
         }
     }

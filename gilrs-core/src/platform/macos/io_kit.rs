@@ -583,24 +583,18 @@ pub const USAGE_AXIS_DPADY: u32 = kHIDUsage_GD_Hatswitch + 1; // This "+ 1" is a
 pub const USAGE_AXIS_RT: u32 = 0;
 #[allow(dead_code)]
 pub const USAGE_AXIS_LT: u32 = 0;
-pub const USAGE_AXIS_LT2: u32 = kHIDUsage_GD_Z;
-pub const USAGE_AXIS_RT2: u32 = kHIDUsage_GD_Rz;
+pub const USAGE_AXIS_RT2: u32 = kHIDUsage_GD_Z;
+pub const USAGE_AXIS_LT2: u32 = kHIDUsage_GD_Rz;
 
 // Button Page (0x09)
-//
-// With the trigger axes above, the layout of the bundled database's Mac line for the Xbox 360
-// controller (045E:028E), which is what a pad with no line of its own most often clones. The
-// default mapping reads these, so a usage given a control the 360 reports elsewhere (its L3 and R3
-// are buttons 7 and 8, its triggers Z and Rz) reads such a pad's element as the wrong control, or
-// leaves it unmapped where the right one has already claimed that control.
 pub const USAGE_BTN_SOUTH: u32 = kHIDUsage_Button_1;
 pub const USAGE_BTN_EAST: u32 = kHIDUsage_Button_1 + 1;
-pub const USAGE_BTN_WEST: u32 = kHIDUsage_Button_1 + 2;
-pub const USAGE_BTN_NORTH: u32 = kHIDUsage_Button_1 + 3;
+pub const USAGE_BTN_NORTH: u32 = kHIDUsage_Button_1 + 2;
+pub const USAGE_BTN_WEST: u32 = kHIDUsage_Button_1 + 3;
 pub const USAGE_BTN_LT: u32 = kHIDUsage_Button_1 + 4;
 pub const USAGE_BTN_RT: u32 = kHIDUsage_Button_1 + 5;
-pub const USAGE_BTN_LTHUMB: u32 = kHIDUsage_Button_1 + 6;
-pub const USAGE_BTN_RTHUMB: u32 = kHIDUsage_Button_1 + 7;
+pub const USAGE_BTN_LT2: u32 = kHIDUsage_Button_1 + 6;
+pub const USAGE_BTN_RT2: u32 = kHIDUsage_Button_1 + 7;
 pub const USAGE_BTN_START: u32 = kHIDUsage_Button_1 + 8;
 pub const USAGE_BTN_SELECT: u32 = kHIDUsage_Button_1 + 9;
 pub const USAGE_BTN_MODE: u32 = kHIDUsage_Button_1 + 10;
@@ -613,6 +607,6 @@ pub const USAGE_BTN_C: u32 = kHIDUsage_Button_1 + 15;
 #[allow(dead_code)]
 pub const USAGE_BTN_Z: u32 = kHIDUsage_Button_1 + 16;
 #[allow(dead_code)]
-pub const USAGE_BTN_LT2: u32 = kHIDUsage_Button_1 + 17;
+pub const USAGE_BTN_LTHUMB: u32 = kHIDUsage_Button_1 + 17;
 #[allow(dead_code)]
-pub const USAGE_BTN_RT2: u32 = kHIDUsage_Button_1 + 18;
+pub const USAGE_BTN_RTHUMB: u32 = kHIDUsage_Button_1 + 18;
