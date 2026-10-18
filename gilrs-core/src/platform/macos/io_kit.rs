@@ -567,6 +567,8 @@ extern "C" fn cf_set_applier(value: *const c_void, context: *const c_void) {
 // Usage Pages
 pub const PAGE_GENERIC_DESKTOP: u32 = kHIDPage_GenericDesktop;
 pub const PAGE_BUTTON: u32 = kHIDPage_Button;
+/// For codes no element has: page 0 is `kHIDPage_Undefined`.
+pub const PAGE_SYNTHETIC: u32 = 0;
 
 // GenericDesktop Page (0x01)
 pub const USAGE_AXIS_LSTICKX: u32 = kHIDUsage_GD_X;

@@ -608,6 +608,27 @@ pub mod native_ev_codes {
         page: super::PAGE_BUTTON,
         usage: super::USAGE_BTN_DPAD_RIGHT,
     };
+
+    /// What `gilrs`'s `axis_dpad_to_button` filter keys a hat's d-pad directions by. Not the
+    /// `BTN_DPAD_*` codes: those are HID buttons 12-15, which a pad's database line routinely gives
+    /// to other controls. Usage page 0 is undefined in the HID tables and no element on it passes
+    /// `is_button`, `is_axis` or `is_hat`, so no element of a pad has one of these codes.
+    pub const HAT_DPAD_UP: EvCode = EvCode {
+        page: super::PAGE_SYNTHETIC,
+        usage: 1,
+    };
+    pub const HAT_DPAD_DOWN: EvCode = EvCode {
+        page: super::PAGE_SYNTHETIC,
+        usage: 2,
+    };
+    pub const HAT_DPAD_LEFT: EvCode = EvCode {
+        page: super::PAGE_SYNTHETIC,
+        usage: 3,
+    };
+    pub const HAT_DPAD_RIGHT: EvCode = EvCode {
+        page: super::PAGE_SYNTHETIC,
+        usage: 4,
+    };
 }
 
 #[allow(clippy::type_complexity)]

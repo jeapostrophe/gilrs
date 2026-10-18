@@ -1041,9 +1041,9 @@ impl GamepadData {
     pub fn is_pressed(&self, btn: Button) -> bool {
         assert_ne!(btn, Button::Unknown);
 
-        self.button_code(btn)
-            .or_else(|| btn.to_nec())
-            .map(|nec| self.state.is_pressed(nec))
+        self.mapping
+            .state_code(btn)
+            .map(|nec| self.state.is_pressed(Code(nec)))
             .unwrap_or(false)
     }
 

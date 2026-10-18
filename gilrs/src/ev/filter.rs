@@ -258,6 +258,7 @@ pub fn axis_dpad_to_button(ev: Option<Event>, gilrs: &mut Gilrs) -> Option<Event
     }
 
     let ev = ev?;
+    let hat = |direction: Button| direction.hat_code().expect("a d-pad direction");
     let gamepad = gilrs.gamepad(ev.id);
 
     if !can_map(&gamepad) {
@@ -274,40 +275,32 @@ pub fn axis_dpad_to_button(ev: Option<Event>, gilrs: &mut Gilrs) -> Option<Event
             if val == 1.0 {
                 // The axis value might change from left (-1.0) to right (1.0) immediately without
                 // us getting an additional event for the release at the center position (0.0).
-                release_left = gamepad.state().is_pressed(Code(necs::BTN_DPAD_LEFT));
+                release_left = gamepad.state().is_pressed(hat(Button::DPadLeft));
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(
-                        Button::DPadRight,
-                        1.0,
-                        Code(necs::BTN_DPAD_RIGHT),
-                    ),
+                    event: EventType::ButtonChanged(Button::DPadRight, 1.0, hat(Button::DPadRight)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonPressed(Button::DPadRight, Code(necs::BTN_DPAD_RIGHT)),
+                    event: EventType::ButtonPressed(Button::DPadRight, hat(Button::DPadRight)),
                     ..ev
                 };
             } else if val == -1.0 {
                 // The axis value might change from right (1.0) to left (-1.0) immediately without
                 // us getting an additional event for the release at the center position (0.0).
-                release_right = gamepad.state().is_pressed(Code(necs::BTN_DPAD_RIGHT));
+                release_right = gamepad.state().is_pressed(hat(Button::DPadRight));
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(
-                        Button::DPadLeft,
-                        1.0,
-                        Code(necs::BTN_DPAD_LEFT),
-                    ),
+                    event: EventType::ButtonChanged(Button::DPadLeft, 1.0, hat(Button::DPadLeft)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonPressed(Button::DPadLeft, Code(necs::BTN_DPAD_LEFT)),
+                    event: EventType::ButtonPressed(Button::DPadLeft, hat(Button::DPadLeft)),
                     ..ev
                 };
             } else {
-                release_left = gamepad.state().is_pressed(Code(necs::BTN_DPAD_LEFT));
-                release_right = gamepad.state().is_pressed(Code(necs::BTN_DPAD_RIGHT));
+                release_left = gamepad.state().is_pressed(hat(Button::DPadLeft));
+                release_right = gamepad.state().is_pressed(hat(Button::DPadRight));
             }
 
             if release_right {
@@ -316,15 +309,11 @@ pub fn axis_dpad_to_button(ev: Option<Event>, gilrs: &mut Gilrs) -> Option<Event
                 }
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(
-                        Button::DPadRight,
-                        0.0,
-                        Code(necs::BTN_DPAD_RIGHT),
-                    ),
+                    event: EventType::ButtonChanged(Button::DPadRight, 0.0, hat(Button::DPadRight)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonReleased(Button::DPadRight, Code(necs::BTN_DPAD_RIGHT)),
+                    event: EventType::ButtonReleased(Button::DPadRight, hat(Button::DPadRight)),
                     ..ev
                 };
             }
@@ -335,15 +324,11 @@ pub fn axis_dpad_to_button(ev: Option<Event>, gilrs: &mut Gilrs) -> Option<Event
                 }
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(
-                        Button::DPadLeft,
-                        0.0,
-                        Code(necs::BTN_DPAD_LEFT),
-                    ),
+                    event: EventType::ButtonChanged(Button::DPadLeft, 0.0, hat(Button::DPadLeft)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonReleased(Button::DPadLeft, Code(necs::BTN_DPAD_LEFT)),
+                    event: EventType::ButtonReleased(Button::DPadLeft, hat(Button::DPadLeft)),
                     ..ev
                 };
             }
@@ -357,36 +342,32 @@ pub fn axis_dpad_to_button(ev: Option<Event>, gilrs: &mut Gilrs) -> Option<Event
             if val == 1.0 {
                 // The axis value might change from down (-1.0) to up (1.0) immediately without us
                 // getting an additional event for the release at the center position (0.0).
-                release_down = gamepad.state().is_pressed(Code(necs::BTN_DPAD_DOWN));
+                release_down = gamepad.state().is_pressed(hat(Button::DPadDown));
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(Button::DPadUp, 1.0, Code(necs::BTN_DPAD_UP)),
+                    event: EventType::ButtonChanged(Button::DPadUp, 1.0, hat(Button::DPadUp)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonPressed(Button::DPadUp, Code(necs::BTN_DPAD_UP)),
+                    event: EventType::ButtonPressed(Button::DPadUp, hat(Button::DPadUp)),
                     ..ev
                 };
             } else if val == -1.0 {
                 // The axis value might change from up (1.0) to down (-1.0) immediately without us
                 // getting an additional event for the release at the center position (0.0).
-                release_up = gamepad.state().is_pressed(Code(necs::BTN_DPAD_UP));
+                release_up = gamepad.state().is_pressed(hat(Button::DPadUp));
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(
-                        Button::DPadDown,
-                        1.0,
-                        Code(necs::BTN_DPAD_DOWN),
-                    ),
+                    event: EventType::ButtonChanged(Button::DPadDown, 1.0, hat(Button::DPadDown)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonPressed(Button::DPadDown, Code(necs::BTN_DPAD_DOWN)),
+                    event: EventType::ButtonPressed(Button::DPadDown, hat(Button::DPadDown)),
                     ..ev
                 };
             } else {
-                release_up = gamepad.state().is_pressed(Code(necs::BTN_DPAD_UP));
-                release_down = gamepad.state().is_pressed(Code(necs::BTN_DPAD_DOWN));
+                release_up = gamepad.state().is_pressed(hat(Button::DPadUp));
+                release_down = gamepad.state().is_pressed(hat(Button::DPadDown));
             }
 
             if release_up {
@@ -395,11 +376,11 @@ pub fn axis_dpad_to_button(ev: Option<Event>, gilrs: &mut Gilrs) -> Option<Event
                 }
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(Button::DPadUp, 0.0, Code(necs::BTN_DPAD_UP)),
+                    event: EventType::ButtonChanged(Button::DPadUp, 0.0, hat(Button::DPadUp)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonReleased(Button::DPadUp, Code(necs::BTN_DPAD_UP)),
+                    event: EventType::ButtonReleased(Button::DPadUp, hat(Button::DPadUp)),
                     ..ev
                 };
             }
@@ -410,15 +391,11 @@ pub fn axis_dpad_to_button(ev: Option<Event>, gilrs: &mut Gilrs) -> Option<Event
                 }
 
                 gilrs.insert_event(Event {
-                    event: EventType::ButtonChanged(
-                        Button::DPadDown,
-                        0.0,
-                        Code(necs::BTN_DPAD_DOWN),
-                    ),
+                    event: EventType::ButtonChanged(Button::DPadDown, 0.0, hat(Button::DPadDown)),
                     ..ev
                 });
                 out_event = Event {
-                    event: EventType::ButtonReleased(Button::DPadDown, Code(necs::BTN_DPAD_DOWN)),
+                    event: EventType::ButtonReleased(Button::DPadDown, hat(Button::DPadDown)),
                     ..ev
                 };
             }

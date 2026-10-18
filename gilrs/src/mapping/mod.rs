@@ -290,12 +290,12 @@ impl Mapping {
                         // user want to map dpad axes.
                         //
                         // We have to add mappings for axes AND buttons, because axis_dpad_to_button
-                        // filter may transform event to button event.
+                        // filter may transform event to button event, under `Button::hat_code`.
                         let (from_axis, from_btn) = match direction {
-                            1 => (nec::AXIS_DPADY, nec::BTN_DPAD_UP),
-                            4 => (nec::AXIS_DPADY, nec::BTN_DPAD_DOWN),
-                            2 => (nec::AXIS_DPADX, nec::BTN_DPAD_RIGHT),
-                            8 => (nec::AXIS_DPADX, nec::BTN_DPAD_LEFT),
+                            1 => (nec::AXIS_DPADY, Button::DPadUp),
+                            4 => (nec::AXIS_DPADY, Button::DPadDown),
+                            2 => (nec::AXIS_DPADX, Button::DPadRight),
+                            8 => (nec::AXIS_DPADX, Button::DPadLeft),
                             0 => continue, // FIXME: I have no idea what 0 means here
                             _ => return Err(ParseSdlMappingError::UnknownHatDirection),
                         };
@@ -314,7 +314,8 @@ impl Mapping {
                                 }
                                 _ => (),
                             }
-                            mapping.mappings.insert(from_btn, to);
+                            let from_btn = from_btn.hat_code().expect("a d-pad direction");
+                            mapping.mappings.insert(from_btn.0, to);
                         } else {
                             mapping.mappings.insert(from_axis, to);
                         }
@@ -372,6 +373,13 @@ impl Mapping {
 
     pub fn map_rev(&self, el: &AxisOrBtn) -> Option<EvCode> {
         self.mappings.iter().find(|x| x.1 == el).map(|x| *x.0)
+    }
+
+    /// The code `Gamepad::is_pressed` reads `btn`'s state by: the one this mapping gives it, else
+    /// [`Button::to_nec`].
+    pub fn state_code(&self, btn: Button) -> Option<EvCode> {
+        self.map_rev(&AxisOrBtn::Btn(btn))
+            .or_else(|| btn.to_nec().map(|code| code.0))
     }
 
     pub fn is_default(&self) -> bool {
@@ -980,6 +988,85 @@ mod tests {
                 "HID button 11 is the 360's guide button (`guide:b10`), but {line} does not read \
                  it as Mode",
             );
+        }
+
+        /// The hat's codes, as the IOKit backend appends them after the descriptor's axes.
+        const HATS: [EvCode; 2] = [nec::AXIS_DPADX, nec::AXIS_DPADY];
+
+        /// Each d-pad direction with the code `axis_dpad_to_button` writes it under.
+        fn hat_directions() -> [(Button, EvCode); 4] {
+            [
+                Button::DPadUp,
+                Button::DPadDown,
+                Button::DPadLeft,
+                Button::DPadRight,
+            ]
+            .map(|direction| (direction, direction.hat_code().unwrap().0))
+        }
+
+        /// A GP2040-CE in PS4 mode reports as a Razer Panthera PS4 (`1532:0401`). Its line puts
+        /// `rightstick:b11`, `guide:b12` and `touchpad:b13` on HID buttons 12-14, which were the
+        /// codes its hat's directions were written under: `GamepadState` keeps one slot per code,
+        /// so Up read as R3 and tapping it released a held R3.
+        #[test]
+        fn a_hat_direction_never_shares_a_code_with_a_button() {
+            let db = bundled();
+            let line = db
+                .get(usb_guid(0x1532, 0x0401, 0x0001))
+                .expect("the bundled database lists the Razer Panthera PS4");
+            let (buttons, mut axes) = elements_of(line, &[X, Y, Z, RX, RY, RZ]);
+            axes.extend(HATS);
+            let mapping = Mapping::parse_sdl_mapping(line, &buttons, &axes).unwrap();
+
+            for (direction, code) in hat_directions() {
+                assert!(
+                    !buttons.contains(&code),
+                    "the hat's {direction:?} is written under {code}, which is one of the pad's \
+                     buttons, so the two share one slot of state",
+                );
+                assert_eq!(
+                    mapping.map(&code),
+                    Some(AxisOrBtn::Btn(direction)),
+                    "the code the hat's {direction:?} is written under reads as another control \
+                     in {line}",
+                );
+                assert_eq!(
+                    mapping.state_code(direction),
+                    Some(code),
+                    "`is_pressed({direction:?})` reads a code the hat never writes",
+                );
+            }
+            for (index, control) in [(11, Button::RightThumb), (12, Button::Mode)] {
+                assert_eq!(
+                    mapping.map(&buttons[index]),
+                    Some(AxisOrBtn::Btn(control)),
+                    "HID button {} is {control:?} in {line}",
+                    index + 1,
+                );
+            }
+        }
+
+        /// A pad with no line and fewer than 12 buttons has no d-pad buttons in the default table,
+        /// so `axis_dpad_to_button` turns its hat into them; `is_pressed` must read them where
+        /// that filter writes them.
+        #[test]
+        fn an_unlisted_hat_pads_d_pad_reads_where_the_filter_writes_it() {
+            let buttons: Vec<EvCode> = (1..=10)
+                .map(|usage| EvCode::from_hid_usage(PAGE_BUTTON, usage))
+                .collect();
+            let axes: Vec<EvCode> = DIRECTINPUT_AXES
+                .iter()
+                .map(|&usage| EvCode::from_hid_usage(PAGE_GENERIC_DESKTOP, usage))
+                .chain(HATS)
+                .collect();
+            let mapping = Mapping::default_for(&buttons, &axes);
+            for (direction, code) in hat_directions() {
+                assert_eq!(
+                    mapping.state_code(direction),
+                    Some(code),
+                    "`is_pressed({direction:?})` reads a code the hat never writes",
+                );
+            }
         }
 
         /// The DirectInput layout most unlisted Mac pads have — 69 of the bundled Mac lines put

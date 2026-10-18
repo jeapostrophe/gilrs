@@ -462,6 +462,13 @@ pub mod native_ev_codes {
     pub const BTN_DPAD_LEFT: EvCode = EvCode(29);
     pub const BTN_DPAD_RIGHT: EvCode = EvCode(30);
 
+    /// What `gilrs`'s `axis_dpad_to_button` filter keys a hat's d-pad directions by. Here they are
+    /// the d-pad buttons' own codes, which no other control can have.
+    pub const HAT_DPAD_UP: EvCode = BTN_DPAD_UP;
+    pub const HAT_DPAD_DOWN: EvCode = BTN_DPAD_DOWN;
+    pub const HAT_DPAD_LEFT: EvCode = BTN_DPAD_LEFT;
+    pub const HAT_DPAD_RIGHT: EvCode = BTN_DPAD_RIGHT;
+
     pub(super) static BUTTONS: [EvCode; 17] = [
         BTN_SOUTH,
         BTN_EAST,

@@ -172,6 +172,9 @@ impl Button {
         matches!(self, DPadUp | DPadDown | DPadLeft | DPadRight)
     }
 
+    /// The code this button is read by when a pad's mapping gives it none. A d-pad direction's is
+    /// the code `axis_dpad_to_button` writes a hat's direction under, since a pad whose mapping
+    /// has no d-pad buttons is the one that filter turns a hat into them for.
     pub fn to_nec(self) -> Option<Code> {
         use gilrs_core::native_ev_codes as necs;
 
@@ -191,10 +194,24 @@ impl Button {
             Button::Mode => Some(necs::BTN_MODE),
             Button::LeftThumb => Some(necs::BTN_LTHUMB),
             Button::RightThumb => Some(necs::BTN_RTHUMB),
-            Button::DPadUp => Some(necs::BTN_DPAD_UP),
-            Button::DPadDown => Some(necs::BTN_DPAD_DOWN),
-            Button::DPadLeft => Some(necs::BTN_DPAD_LEFT),
-            Button::DPadRight => Some(necs::BTN_DPAD_RIGHT),
+            Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight => {
+                return self.hat_code()
+            }
+            _ => None,
+        }
+        .map(Code)
+    }
+
+    /// The code `axis_dpad_to_button` writes this d-pad direction under when it turns a hat into
+    /// buttons, which an SDL line's hat entries map; `None` for a button that is no direction.
+    pub(crate) fn hat_code(self) -> Option<Code> {
+        use gilrs_core::native_ev_codes as necs;
+
+        match self {
+            Button::DPadUp => Some(necs::HAT_DPAD_UP),
+            Button::DPadDown => Some(necs::HAT_DPAD_DOWN),
+            Button::DPadLeft => Some(necs::HAT_DPAD_LEFT),
+            Button::DPadRight => Some(necs::HAT_DPAD_RIGHT),
             _ => None,
         }
         .map(Code)

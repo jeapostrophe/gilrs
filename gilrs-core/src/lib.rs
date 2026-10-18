@@ -355,4 +355,13 @@ pub mod native_ev_codes {
     pub const BTN_DPAD_DOWN: EvCode = EvCode(nec::BTN_DPAD_DOWN);
     pub const BTN_DPAD_LEFT: EvCode = EvCode(nec::BTN_DPAD_LEFT);
     pub const BTN_DPAD_RIGHT: EvCode = EvCode(nec::BTN_DPAD_RIGHT);
+
+    /// The codes a hat's four directions are read by once `gilrs` turns the hat into d-pad
+    /// buttons. Never the code of a button other than the d-pad's own: on IOKit, where
+    /// `BTN_DPAD_*` are numbered HID buttons a pad may use for anything, a code no element has;
+    /// elsewhere `BTN_DPAD_*`.
+    pub const HAT_DPAD_UP: EvCode = EvCode(nec::HAT_DPAD_UP);
+    pub const HAT_DPAD_DOWN: EvCode = EvCode(nec::HAT_DPAD_DOWN);
+    pub const HAT_DPAD_LEFT: EvCode = EvCode(nec::HAT_DPAD_LEFT);
+    pub const HAT_DPAD_RIGHT: EvCode = EvCode(nec::HAT_DPAD_RIGHT);
 }
