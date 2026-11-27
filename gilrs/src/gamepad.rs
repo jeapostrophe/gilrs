@@ -289,10 +289,8 @@ impl Gilrs {
                             let axis_info = *self.gamepad(id).inner.axis_info(nec).unwrap();
                             let nec = Code(nec);
 
-                            match self.gamepad(id).axis_or_btn_name(nec) {
-                                Some(AxisOrBtn::Btn(b)) => {
-                                    let val = btn_value(&axis_info, val);
-
+                            match mapped_axis(self.gamepad(id).mapping(), &axis_info, val, nec) {
+                                MappedAxis::Btn(b, val) => {
                                     if val >= self.axis_to_btn_pressed
                                         && !self.gamepad(id).state().is_pressed(nec)
                                     {
@@ -317,14 +315,7 @@ impl Gilrs {
                                         EventType::ButtonChanged(b, val, nec)
                                     }
                                 }
-                                Some(AxisOrBtn::Axis(a)) => {
-                                    EventType::AxisChanged(a, axis_value(&axis_info, val, a), nec)
-                                }
-                                None => EventType::AxisChanged(
-                                    Axis::Unknown,
-                                    axis_value(&axis_info, val, Axis::Unknown),
-                                    nec,
-                                ),
+                                MappedAxis::Axis(a, value) => EventType::AxisChanged(a, value, nec),
                             }
                         }
                         RawEventType::Connected => {
@@ -1152,6 +1143,34 @@ fn axis_value(info: &AxisInfo, val: i32, axis: Axis) -> f32 {
     }
 
     utils::clamp(val, -1.0, 1.0)
+}
+
+/// What an axis element's raw value reads as under `mapping`.
+#[derive(Debug, PartialEq)]
+pub(crate) enum MappedAxis {
+    /// A button's value, 0 to 1.
+    Btn(Button, f32),
+    /// An axis's value, -1 to 1 ([`Axis::Unknown`] for an element the mapping does not name).
+    Axis(Axis, f32),
+}
+
+/// **The value an axis element's raw `val` reads as under `mapping`**: an axis's by
+/// [`axis_value`], negated where the SDL line marks the element inverted (`a1~`,
+/// [`Mapping::is_inverted`]), and a button's by [`btn_value`], turned the other way round
+/// (`1 - v`) where it is.
+pub(crate) fn mapped_axis(mapping: &Mapping, info: &AxisInfo, val: i32, nec: Code) -> MappedAxis {
+    let inverted = mapping.is_inverted(&nec.0);
+    match mapping.map(&nec.0) {
+        Some(AxisOrBtn::Btn(b)) => {
+            let v = btn_value(info, val);
+            MappedAxis::Btn(b, if inverted { 1.0 - v } else { v })
+        }
+        Some(AxisOrBtn::Axis(a)) => {
+            let v = axis_value(info, val, a);
+            MappedAxis::Axis(a, if inverted { -v } else { v })
+        }
+        None => MappedAxis::Axis(Axis::Unknown, axis_value(info, val, Axis::Unknown)),
+    }
 }
 
 fn btn_value(info: &AxisInfo, val: i32) -> f32 {

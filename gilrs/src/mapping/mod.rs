@@ -87,6 +87,9 @@ const DEFAULT_TABLE: &[(EvCode, AxisOrBtn)] = &[
 /// This struct is internal, `MappingData` is exported in public interface as `Mapping`.
 pub struct Mapping {
     mappings: FnvHashMap<EvCode, AxisOrBtn>,
+    /// The axes an SDL line marks inverted (`a1~`), whose value [`Mapping::is_inverted`] says to
+    /// negate.
+    inverted: Vec<EvCode>,
     name: String,
     default: bool,
     hats_mapped: u8,
@@ -96,6 +99,7 @@ impl Mapping {
     pub fn new() -> Self {
         Mapping {
             mappings: FnvHashMap::default(),
+            inverted: Vec::new(),
             name: String::new(),
             default: false,
             hats_mapped: 0,
@@ -121,6 +125,7 @@ impl Mapping {
 
         Mapping {
             mappings,
+            inverted: Vec::new(),
             name: String::new(),
             default: true,
             hats_mapped: 0,
@@ -214,6 +219,7 @@ impl Mapping {
 
         let mapping = Mapping {
             mappings,
+            inverted: Vec::new(),
             name: name.to_owned(),
             default: false,
             hats_mapped: 0,
@@ -249,10 +255,17 @@ impl Mapping {
                 Token::Uuid(v) => uuid = Some(v),
 
                 Token::Name(name) => mapping.name = name.to_owned(),
-                Token::AxisMapping { from, to, .. } => {
+                Token::AxisMapping {
+                    from, to, inverted, ..
+                } => {
                     let axis = axes.get(from as usize).cloned();
                     if let Some(axis) = axis {
                         mapping.mappings.insert(axis, to);
+                        // A later token for the same element replaces its inversion too.
+                        mapping.inverted.retain(|&c| c != axis);
+                        if inverted {
+                            mapping.inverted.push(axis);
+                        }
                     } else {
                         warn!(
                             "SDL-mapping {} {}: Unknown axis a{}",
@@ -369,6 +382,12 @@ impl Mapping {
 
     pub fn map(&self, code: &EvCode) -> Option<AxisOrBtn> {
         self.mappings.get(code).cloned()
+    }
+
+    /// Whether the SDL line marks `code` inverted (`a1~`): the pad reports that axis the other
+    /// way round from the convention, so its value is negated.
+    pub fn is_inverted(&self, code: &EvCode) -> bool {
+        self.inverted.contains(code)
     }
 
     pub fn map_rev(&self, el: &AxisOrBtn) -> Option<EvCode> {
@@ -674,6 +693,16 @@ mod tests {
     #[test]
     fn mapping() {
         Mapping::parse_sdl_mapping(TEST_STR, &BUTTONS, &AXES).unwrap();
+    }
+
+    /// A later token for an element replaces its `~` along with its target: the last says.
+    #[test]
+    fn a_remapped_axis_takes_its_last_tokens_inversion() {
+        let line = "03000000260900008888000000010001,Remapped,lefty:a1~,lefty:a1,righty:a4,\
+                    righty:a4~,";
+        let m = Mapping::parse_sdl_mapping(line, &BUTTONS, &AXES).unwrap();
+        assert!(!m.is_inverted(&AXES[1]), "a1's last token has no ~");
+        assert!(m.is_inverted(&AXES[4]), "a4's last token has one");
     }
 
     #[test]
@@ -988,6 +1017,44 @@ mod tests {
                 "HID button 11 is the 360's guide button (`guide:b10`), but {line} does not read \
                  it as Mode",
             );
+        }
+
+        /// **A Backbone's stick pushed up reads up** (retro-trainer PLAN-bot BX-28): its Mac line
+        /// says `lefty:a1~,righty:a3~`, its raw Y being high at the top, so through the dispatch
+        /// (`gamepad::mapped_axis`) a raw up reads as a positive `LeftStickY` and `RightStickY`,
+        /// gilrs's up, and a raw down as negative.
+        #[test]
+        fn a_backbone_stick_pushed_up_reads_up() {
+            use crate::gamepad::{mapped_axis, MappedAxis};
+            let line = bundled()
+                .get(usb_guid(0x358a, 0x0201, 0x0100))
+                .expect("the bundled database lists the Backbone One")
+                .to_owned();
+            assert!(
+                line.contains("lefty:a1~") && line.contains("righty:a3~"),
+                "{line}"
+            );
+            let (buttons, axes) = elements_of(&line, &DIRECTINPUT_AXES);
+            let mapping = Mapping::parse_sdl_mapping(&line, &buttons, &axes).unwrap();
+            let info = gilrs_core::AxisInfo {
+                min: 0,
+                max: 255,
+                deadzone: None,
+            };
+            for (code, stick) in [(axes[1], Axis::LeftStickY), (axes[3], Axis::RightStickY)] {
+                for (raw, up) in [(255, true), (0, false)] {
+                    let got = mapped_axis(&mapping, &info, raw, ev::Code(code));
+                    let MappedAxis::Axis(a, v) = got else {
+                        panic!("{stick:?}: {got:?}")
+                    };
+                    assert_eq!(a, stick, "the element a{{1,3}} is");
+                    assert_eq!(
+                        v > 0.0,
+                        up,
+                        "{stick:?} at raw {raw} reads {v}: up is positive"
+                    );
+                }
+            }
         }
 
         /// The hat's codes, as the IOKit backend appends them after the descriptor's axes.
