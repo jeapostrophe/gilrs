@@ -7,10 +7,10 @@
 
 use std::collections::VecDeque;
 use std::fmt::{Display, Formatter, Result as FmtResult};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use objc2::rc::Retained;
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop};
 use objc2_game_controller::{
     GCController, GCControllerButtonInput, GCDevice, GCExtendedGamepad, GCSystemGestureState,
     GCXboxGamepad,
@@ -51,6 +51,19 @@ const AXIS_EPSILON: i32 = 1;
 /// report small non-zero values at rest on the triggers, so this uses the same
 /// half-scale point SDL does rather than trusting `isPressed`.
 const PRESS: f32 = 0.5;
+
+/// A receipt older than this is not the receipt of what a poll just saw changed: the
+/// profile's stamp moves with every report, so a stale one means the change came some
+/// other way (a seeded state, a reconnect).
+const STALE_RECEIPT: Duration = Duration::from_secs(1);
+
+/// How long ago a report stamped `at` arrived, `now` on the same clock (seconds of host
+/// uptime), or `None` when `at` is no receipt ([`Gamepad::receipt`]).
+fn receipt_age(at: f64, now: f64) -> Option<Duration> {
+    let age = now - at;
+    (at > 0.0 && (0.0..STALE_RECEIPT.as_secs_f64()).contains(&age))
+        .then(|| Duration::from_secs_f64(age))
+}
 
 #[derive(Debug)]
 pub struct Gilrs {
@@ -523,9 +536,23 @@ impl Gamepad {
         state
     }
 
+    /// **When the OS received the pad's last report**, as wall time: the profile's
+    /// `lastEventTimestamp` (host uptime, the clock `NSProcessInfo.systemUptime` reads),
+    /// carried back from now by how long ago it was. Every event of one poll gets it, so
+    /// two inputs that changed between polls both read the later one's receipt.
+    ///
+    /// `None` when the stamp is not a plausible receipt: zero (no event yet), in the
+    /// future, or older than [`STALE_RECEIPT`]; the event then keeps the poll's time.
+    fn receipt(&self) -> Option<SystemTime> {
+        let at = unsafe { self.profile.lastEventTimestamp() };
+        let now = NSProcessInfo::processInfo().systemUptime();
+        receipt_age(at, now).and_then(|age| SystemTime::now().checked_sub(age))
+    }
+
     /// Read once and append an event for everything that moved.
     fn diff(&mut self, id: usize, out: &mut Vec<Event>) {
         let now = self.read();
+        let time = self.receipt().unwrap_or_else(crate::utils::time_now);
         for (i, (&was, &is)) in self
             .state
             .buttons
@@ -535,22 +562,19 @@ impl Gamepad {
         {
             if was != is {
                 let code = native_ev_codes::BUTTONS[i];
-                out.push(Event::new(
-                    id,
-                    if is {
-                        EventType::ButtonPressed(crate::EvCode(code))
-                    } else {
-                        EventType::ButtonReleased(crate::EvCode(code))
-                    },
-                ));
+                let event = if is {
+                    EventType::ButtonPressed(crate::EvCode(code))
+                } else {
+                    EventType::ButtonReleased(crate::EvCode(code))
+                };
+                out.push(Event { id, event, time });
             }
         }
         for (i, (&was, &is)) in self.state.axes.iter().zip(now.axes.iter()).enumerate() {
             if (was - is).abs() > AXIS_EPSILON {
-                out.push(Event::new(
-                    id,
-                    EventType::AxisValueChanged(is, crate::EvCode(native_ev_codes::AXES[i])),
-                ));
+                let event =
+                    EventType::AxisValueChanged(is, crate::EvCode(native_ev_codes::AXES[i]));
+                out.push(Event { id, event, time });
             }
         }
         self.state = now;
@@ -758,4 +782,30 @@ pub mod native_ev_codes {
         AXIS_LT2,
         AXIS_RT2,
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{receipt_age, STALE_RECEIPT};
+    use std::time::Duration;
+
+    #[test]
+    fn a_receipt_is_how_long_before_now_the_report_arrived() {
+        let age = receipt_age(100.0, 100.004).expect("4 ms ago is a receipt");
+        assert!((age.as_secs_f64() - 0.004).abs() < 1e-9, "{age:?}");
+    }
+
+    #[test]
+    fn a_stamp_that_is_no_receipt_answers_none() {
+        let stale = STALE_RECEIPT.as_secs_f64();
+        assert_eq!(receipt_age(0.0, 5.0), None, "no event yet");
+        assert_eq!(receipt_age(100.002, 100.0), None, "a stamp in the future");
+        assert_eq!(
+            receipt_age(100.0, 100.0 + stale),
+            None,
+            "as old as STALE_RECEIPT"
+        );
+        assert!(receipt_age(100.0, 100.0 + stale - 0.001).is_some());
+        assert_eq!(receipt_age(100.0, 100.0), Some(Duration::ZERO));
+    }
 }

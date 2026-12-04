@@ -66,6 +66,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     # `NSRunLoop::currentMode` — how `pump_once` tells "nobody is running this
     # loop" from "a host is already inside a callback on it".
     "NSDictionary",
+    # `systemUptime`: now on the clock `GCPhysicalInputProfile.lastEventTimestamp`
+    # stamps receipts with (`Gamepad::receipt`).
+    "NSProcessInfo",
 ] }
 objc2-game-controller = { version = "0.3.2", default-features = false, features = [
     "GCController",
