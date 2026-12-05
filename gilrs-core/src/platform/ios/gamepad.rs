@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString};
 use objc2_game_controller::{
     GCButtonElement, GCController, GCControllerButtonInput, GCControllerLiveInput, GCDevice,
@@ -60,15 +60,24 @@ const PRESS: f32 = 0.5;
 const STALE_RECEIPT: Duration = Duration::from_secs(1);
 
 /// **How long before now an input changed**, from GameController's stamp of the change `at`
-/// and its `latency`, the interval from `at` to now as GameController reads it. `at` is on a
-/// clock the headers tie to no point ("not relative to any specific point in time",
-/// `GCPressedStateInput.h`), so only the latency is read as a time; `at` only says whether
-/// there was a change at all (zero: none since the pad connected, and the latency is then the
-/// whole uptime). `None` too for a latency that is no receipt of a change this poll saw:
-/// negative, or [`STALE_RECEIPT`] or more.
+/// and its `latency`, the interval from `at` to now as GameController reads it. The headers tie
+/// `at` to no clock ("not relative to any specific point in time", `GCPressedStateInput.h`), so
+/// only the latency is read as a time; `at` only says whether there was a change at all (zero:
+/// none since the pad connected, when the latency reads the whole uptime, as on macOS). `None`
+/// too for a latency that is no receipt of a change this poll saw: negative, or
+/// [`STALE_RECEIPT`] or more.
 fn change_age(at: f64, latency: f64) -> Option<Duration> {
     (at > 0.0 && (0.0..STALE_RECEIPT.as_secs_f64()).contains(&latency))
         .then(|| Duration::from_secs_f64(latency))
+}
+
+/// **The age of a button's own change to `is`**, the poll's state of it, from the live input's
+/// `pressed` state and its stamps ([`change_age`]): `None` where `pressed` is not `is`, since the
+/// stamp is then of some other change. The live input's pressed state is not the poll's: it
+/// flips at its own threshold with hysteresis, not at [`PRESS`], and it may not have taken the
+/// report the profile shows yet.
+fn own_change_age(is: bool, pressed: bool, at: f64, latency: f64) -> Option<Duration> {
+    (is == pressed).then(|| change_age(at, latency)).flatten()
 }
 
 /// **The time an event is stamped with**: `poll` less the age of the change, the button's own
@@ -80,48 +89,78 @@ fn receipt(poll: SystemTime, own: Option<Duration>, pad: Option<Duration>) -> Sy
         .unwrap_or(poll)
 }
 
-/// A d-pad direction.
+/// Where the live input keeps a button.
 #[derive(Clone, Copy)]
-enum Dir {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
-/// Where the live input keeps a button of [`native_ev_codes::BUTTONS`].
-#[derive(Clone, Copy)]
-enum ButtonName {
-    /// A button of `GCDevicePhysicalInputState.buttons`, by its `GCInput` name.
+enum Live {
+    /// One of `GCDevicePhysicalInputState.buttons`, by its `GCInput` name.
     Button(Option<&'static NSString>),
     /// A direction of the `GCInputDirectionPad` d-pad.
-    DPad(Dir),
+    DPad(fn(&ProtocolObject<dyn GCDirectionPadElement>) -> Retained<AnyObject>),
 }
 
-/// **[`native_ev_codes::BUTTONS`]' buttons in the live input**, in its order, which is
-/// `Gamepad::read`'s: the three are edited together. (A function, as the names are extern
-/// statics, which no `static` initializer can read; the `allow` is [`default_mode`]'s.)
+/// One button: its code, its value on the profile ([`Gamepad::read`]), and where the live input
+/// keeps its pressed state ([`Gamepad::own_age`]).
+struct PadButton {
+    code: EvCode,
+    value: fn(&GCExtendedGamepad) -> f32,
+    live: Live,
+}
+
+/// **Every button, in [`native_ev_codes::BUTTONS`]' order**, which a test holds it to: one row
+/// a button, so its value and its stamp cannot come from two buttons. A function, as the
+/// `GCInput` names are extern statics, which no `static` initializer can read; the `allow` is
+/// [`default_mode`]'s.
 #[allow(unused_unsafe)]
-fn button_names() -> [ButtonName; native_ev_codes::BUTTONS.len()] {
+fn pad_buttons() -> [PadButton; native_ev_codes::BUTTONS.len()] {
+    use native_ev_codes::*;
     use objc2_game_controller::*;
-    use ButtonName::{Button, DPad};
+    type Value = fn(&GCExtendedGamepad) -> f32;
+    fn button(code: EvCode, value: Value, name: Option<&'static NSString>) -> PadButton {
+        PadButton {
+            code,
+            value,
+            live: Live::Button(name),
+        }
+    }
+    fn dpad(
+        code: EvCode,
+        value: Value,
+        dir: fn(&ProtocolObject<dyn GCDirectionPadElement>) -> Retained<AnyObject>,
+    ) -> PadButton {
+        PadButton {
+            code,
+            value,
+            live: Live::DPad(dir),
+        }
+    }
+    fn or0(b: Option<Retained<GCControllerButtonInput>>) -> f32 {
+        b.map_or(0.0, |b| unsafe { b.value() })
+    }
     unsafe {
         [
-            Button(GCInputButtonA),
-            Button(GCInputButtonB),
-            Button(GCInputButtonX),
-            Button(GCInputButtonY),
-            Button(GCInputLeftShoulder),
-            Button(GCInputRightShoulder),
-            Button(GCInputButtonOptions),
-            Button(GCInputButtonMenu),
-            Button(GCInputButtonHome),
-            Button(GCInputLeftThumbstickButton),
-            Button(GCInputRightThumbstickButton),
-            DPad(Dir::Up),
-            DPad(Dir::Down),
-            DPad(Dir::Left),
-            DPad(Dir::Right),
+            button(BTN_SOUTH, |g| g.buttonA().value(), GCInputButtonA),
+            button(BTN_EAST, |g| g.buttonB().value(), GCInputButtonB),
+            button(BTN_WEST, |g| g.buttonX().value(), GCInputButtonX),
+            button(BTN_NORTH, |g| g.buttonY().value(), GCInputButtonY),
+            button(BTN_LT, |g| g.leftShoulder().value(), GCInputLeftShoulder),
+            button(BTN_RT, |g| g.rightShoulder().value(), GCInputRightShoulder),
+            button(BTN_SELECT, |g| or0(g.buttonOptions()), GCInputButtonOptions),
+            button(BTN_START, |g| g.buttonMenu().value(), GCInputButtonMenu),
+            button(BTN_MODE, |g| or0(g.buttonHome()), GCInputButtonHome),
+            button(
+                BTN_LTHUMB,
+                |g| or0(g.leftThumbstickButton()),
+                GCInputLeftThumbstickButton,
+            ),
+            button(
+                BTN_RTHUMB,
+                |g| or0(g.rightThumbstickButton()),
+                GCInputRightThumbstickButton,
+            ),
+            dpad(BTN_DPAD_UP, |g| g.dpad().up().value(), |d| d.up()),
+            dpad(BTN_DPAD_DOWN, |g| g.dpad().down().value(), |d| d.down()),
+            dpad(BTN_DPAD_LEFT, |g| g.dpad().left().value(), |d| d.left()),
+            dpad(BTN_DPAD_RIGHT, |g| g.dpad().right().value(), |d| d.right()),
         ]
     }
 }
@@ -408,8 +447,7 @@ struct State {
 pub struct Gamepad {
     controller: Retained<GCController>,
     profile: Retained<GCExtendedGamepad>,
-    /// The same pad as GameController's live input, read only for when its inputs changed
-    /// ([`Gamepad::receipts`]): the profile's own `lastEventTimestamp` is wall time.
+    /// The same pad's live input, read for when its inputs changed ([`Gamepad::own_age`]).
     input: Retained<GCControllerLiveInput>,
     name: String,
     is_connected: bool,
@@ -567,28 +605,10 @@ impl Gamepad {
     fn read(&self) -> State {
         let g = &self.profile;
         let mut state = State::default();
+        for (slot, b) in state.buttons.iter_mut().zip(pad_buttons()) {
+            *slot = (b.value)(g) >= PRESS;
+        }
         unsafe {
-            let dpad = g.dpad();
-            let pressed = [
-                g.buttonA().value(),
-                g.buttonB().value(),
-                g.buttonX().value(),
-                g.buttonY().value(),
-                g.leftShoulder().value(),
-                g.rightShoulder().value(),
-                g.buttonOptions().map(|b| b.value()).unwrap_or(0.0),
-                g.buttonMenu().value(),
-                g.buttonHome().map(|b| b.value()).unwrap_or(0.0),
-                g.leftThumbstickButton().map(|b| b.value()).unwrap_or(0.0),
-                g.rightThumbstickButton().map(|b| b.value()).unwrap_or(0.0),
-                dpad.up().value(),
-                dpad.down().value(),
-                dpad.left().value(),
-                dpad.right().value(),
-            ];
-            for (slot, v) in state.buttons.iter_mut().zip(pressed) {
-                *slot = v >= PRESS;
-            }
             let (ls, rs) = (g.leftThumbstick(), g.rightThumbstick());
             state.axes = [
                 scaled(ls.xAxis().value()),
@@ -602,97 +622,76 @@ impl Gamepad {
         state
     }
 
-    /// **How long before now each button last changed, and the pad's last event**, as
-    /// GameController stamped them when it took the pad's report: the live input's
-    /// `lastPressedStateLatency` per button ([`button_names`]) and `lastEventLatency`
-    /// ([`change_age`]). Read only for the buttons `changed` marks, at the poll that saw them.
-    ///
-    /// Not the profile's `lastEventTimestamp`: measured on macOS 26.2 (a Backbone One,
-    /// 2026-12-05), it read 1796500043.6, seconds since 1970, while `systemUptime` read
-    /// 168797.0, so an age taken between them was negative and every event kept the poll's
-    /// time, as rydia's records showed (receipt to sample 35 us, every press). The live
-    /// input's stamps are on uptime and its latencies agree with it.
-    #[allow(unused_unsafe)]
-    fn receipts(
-        &self,
-        changed: &[bool],
-    ) -> (
-        [Option<Duration>; native_ev_codes::BUTTONS.len()],
-        Option<Duration>,
-    ) {
+    /// **How long before now button `b` last changed to `is`**, as GameController stamped the
+    /// change when it took the pad's report: its `lastPressedStateLatency` on the live input
+    /// ([`own_change_age`]). Not the profile's `lastEventTimestamp`, which is wall time, not
+    /// uptime. `pressedInput` and the d-pad's directions are typed `AnyObject` in the bindings
+    /// (a `GCPressedStateInput` and a `GCLinearInput` at once), so they are read by message.
+    #[allow(unused_unsafe)] // [`default_mode`]'s reason
+    fn own_age(&self, b: &PadButton, is: bool) -> Option<Duration> {
         let input = &self.input;
-        let mut own = [None; native_ev_codes::BUTTONS.len()];
-        unsafe {
-            let buttons = input.buttons();
-            let dpad = objc2_game_controller::GCInputDirectionPad
-                .and_then(|n| input.dpads().objectForKeyedSubscript(n));
-            for ((slot, name), _) in own
-                .iter_mut()
-                .zip(button_names())
-                .zip(changed)
-                .filter(|(_, &c)| c)
-            {
-                let pressed: Option<Retained<AnyObject>> = match name {
-                    ButtonName::Button(n) => n
-                        .and_then(|n| buttons.objectForKeyedSubscript(n))
-                        .map(|b| b.pressedInput()),
-                    ButtonName::DPad(dir) => dpad.as_ref().map(|d| match dir {
-                        Dir::Up => d.up(),
-                        Dir::Down => d.down(),
-                        Dir::Left => d.left(),
-                        Dir::Right => d.right(),
-                    }),
-                };
-                *slot = pressed.and_then(|p| {
-                    let at: f64 = msg_send![&*p, lastPressedStateTimestamp];
-                    let latency: f64 = msg_send![&*p, lastPressedStateLatency];
-                    change_age(at, latency)
-                });
+        let pressed: Retained<AnyObject> = unsafe {
+            match b.live {
+                Live::Button(name) => input
+                    .buttons()
+                    .objectForKeyedSubscript(name?)?
+                    .pressedInput(),
+                Live::DPad(dir) => {
+                    let name = objc2_game_controller::GCInputDirectionPad?;
+                    dir(&*input.dpads().objectForKeyedSubscript(name)?)
+                }
             }
-            let pad = change_age(input.lastEventTimestamp(), input.lastEventLatency());
-            (own, pad)
-        }
+        };
+        let (now, at, latency): (bool, f64, f64) = unsafe {
+            (
+                msg_send![&*pressed, isPressed],
+                msg_send![&*pressed, lastPressedStateTimestamp],
+                msg_send![&*pressed, lastPressedStateLatency],
+            )
+        };
+        own_change_age(is, now, at, latency)
     }
 
-    /// Read once and append an event for everything that moved, each stamped when
-    /// GameController took the report that moved it ([`receipt`]).
+    /// How long before now the pad's last event came: the live input's `lastEventLatency`.
+    fn pad_age(&self) -> Option<Duration> {
+        let input = &self.input;
+        unsafe { change_age(input.lastEventTimestamp(), input.lastEventLatency()) }
+    }
+
+    /// Read once and append an event for everything that moved, a button stamped by its own
+    /// change ([`own_age`](Self::own_age)), an axis by the pad's last event ([`receipt`]).
     fn diff(&mut self, id: usize, out: &mut Vec<Event>) {
         let now = self.read();
         let poll = crate::utils::time_now();
-        let changed: [bool; native_ev_codes::BUTTONS.len()] =
-            std::array::from_fn(|i| self.state.buttons[i] != now.buttons[i]);
-        let axes_moved = (self.state.axes.iter().zip(now.axes.iter()))
-            .any(|(was, is)| (was - is).abs() > AXIS_EPSILON);
-        if !changed.contains(&true) && !axes_moved {
-            self.state = now;
+        let was = std::mem::replace(&mut self.state, now);
+        let buttons: Vec<usize> = (0..now.buttons.len())
+            .filter(|&i| was.buttons[i] != now.buttons[i])
+            .collect();
+        let axes: Vec<usize> = (0..now.axes.len())
+            .filter(|&i| (was.axes[i] - now.axes[i]).abs() > AXIS_EPSILON)
+            .collect();
+        // Most polls move nothing, and read no stamps.
+        if buttons.is_empty() && axes.is_empty() {
             return;
         }
-        let (own, pad) = self.receipts(&changed);
-        for (i, &is) in now.buttons.iter().enumerate().filter(|&(i, _)| changed[i]) {
-            let code = native_ev_codes::BUTTONS[i];
+        let pad = self.pad_age();
+        let table = pad_buttons();
+        for i in buttons {
+            let (b, is) = (&table[i], now.buttons[i]);
             let event = if is {
-                EventType::ButtonPressed(crate::EvCode(code))
+                EventType::ButtonPressed(crate::EvCode(b.code))
             } else {
-                EventType::ButtonReleased(crate::EvCode(code))
+                EventType::ButtonReleased(crate::EvCode(b.code))
             };
-            out.push(Event {
-                id,
-                event,
-                time: receipt(poll, own[i], pad),
-            });
+            let time = receipt(poll, self.own_age(b, is), pad);
+            out.push(Event { id, event, time });
         }
-        for (i, (&was, &is)) in self.state.axes.iter().zip(now.axes.iter()).enumerate() {
-            if (was - is).abs() > AXIS_EPSILON {
-                let event =
-                    EventType::AxisValueChanged(is, crate::EvCode(native_ev_codes::AXES[i]));
-                out.push(Event {
-                    id,
-                    event,
-                    time: receipt(poll, None, pad),
-                });
-            }
+        for i in axes {
+            let event =
+                EventType::AxisValueChanged(now.axes[i], crate::EvCode(native_ev_codes::AXES[i]));
+            let time = receipt(poll, None, pad);
+            out.push(Event { id, event, time });
         }
-        self.state = now;
     }
 
     pub fn name(&self) -> &str {
@@ -855,7 +854,7 @@ pub mod native_ev_codes {
     pub const HAT_DPAD_RIGHT: EvCode = BTN_DPAD_RIGHT;
 
     /// **Order is the contract**: `Gamepad::read` fills its button array in this
-    /// order, so the two must be edited together.
+    /// order, from `pad_buttons`, which a test holds to it.
     ///
     /// **The D-pad is four buttons, not two axes.** GameController's `dpad` is
     /// four `GCControllerButtonInput`s, and emitting them directly makes
@@ -901,7 +900,7 @@ pub mod native_ev_codes {
 
 #[cfg(test)]
 mod tests {
-    use super::{change_age, receipt, STALE_RECEIPT};
+    use super::{change_age, native_ev_codes, own_change_age, pad_buttons, receipt, STALE_RECEIPT};
     use std::time::{Duration, SystemTime};
 
     const MS: Duration = Duration::from_millis(1);
@@ -932,6 +931,19 @@ mod tests {
             "the pad's last event"
         );
         assert_eq!(receipt(poll, None, None), poll, "nothing stamped: the poll");
+    }
+
+    #[test]
+    fn a_button_whose_live_state_is_not_the_polls_has_no_stamp_of_its_own() {
+        // Released at the poll, but the live input still reads it pressed: its stamp is the press's.
+        assert_eq!(own_change_age(false, true, 100.0, 0.050), None);
+        assert_eq!(own_change_age(true, true, 100.0, 0.004), Some(4 * MS));
+    }
+
+    #[test]
+    fn the_button_table_is_in_the_codes_order() {
+        let codes = pad_buttons().map(|b| b.code);
+        assert_eq!(codes, native_ev_codes::BUTTONS);
     }
 
     #[test]
