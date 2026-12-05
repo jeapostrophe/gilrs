@@ -9,10 +9,13 @@ use std::collections::VecDeque;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::time::{Duration, Instant, SystemTime};
 
+use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop};
+use objc2::runtime::AnyObject;
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString};
 use objc2_game_controller::{
-    GCController, GCControllerButtonInput, GCDevice, GCExtendedGamepad, GCSystemGestureState,
+    GCButtonElement, GCController, GCControllerButtonInput, GCControllerLiveInput, GCDevice,
+    GCDevicePhysicalInputState, GCDirectionPadElement, GCExtendedGamepad, GCSystemGestureState,
     GCXboxGamepad,
 };
 use uuid::Uuid;
@@ -52,17 +55,75 @@ const AXIS_EPSILON: i32 = 1;
 /// half-scale point SDL does rather than trusting `isPressed`.
 const PRESS: f32 = 0.5;
 
-/// A receipt older than this is not the receipt of what a poll just saw changed: the
-/// profile's stamp moves with every report, so a stale one means the change came some
-/// other way (a seeded state, a reconnect).
+/// A change older than this is not the one a poll just saw: a poll comes every frame, so a
+/// stale stamp means the change came some other way (a seeded state, a reconnect).
 const STALE_RECEIPT: Duration = Duration::from_secs(1);
 
-/// How long ago a report stamped `at` arrived, `now` on the same clock (seconds of host
-/// uptime), or `None` when `at` is no receipt ([`Gamepad::receipt`]).
-fn receipt_age(at: f64, now: f64) -> Option<Duration> {
-    let age = now - at;
-    (at > 0.0 && (0.0..STALE_RECEIPT.as_secs_f64()).contains(&age))
-        .then(|| Duration::from_secs_f64(age))
+/// **How long before now an input changed**, from GameController's stamp of the change `at`
+/// and its `latency`, the interval from `at` to now as GameController reads it. `at` is on a
+/// clock the headers tie to no point ("not relative to any specific point in time",
+/// `GCPressedStateInput.h`), so only the latency is read as a time; `at` only says whether
+/// there was a change at all (zero: none since the pad connected, and the latency is then the
+/// whole uptime). `None` too for a latency that is no receipt of a change this poll saw:
+/// negative, or [`STALE_RECEIPT`] or more.
+fn change_age(at: f64, latency: f64) -> Option<Duration> {
+    (at > 0.0 && (0.0..STALE_RECEIPT.as_secs_f64()).contains(&latency))
+        .then(|| Duration::from_secs_f64(latency))
+}
+
+/// **The time an event is stamped with**: `poll` less the age of the change, the button's own
+/// where it has one, else the pad's last event's (which a stick's jitter after the press can
+/// make late), else the poll itself.
+fn receipt(poll: SystemTime, own: Option<Duration>, pad: Option<Duration>) -> SystemTime {
+    own.or(pad)
+        .and_then(|age| poll.checked_sub(age))
+        .unwrap_or(poll)
+}
+
+/// A d-pad direction.
+#[derive(Clone, Copy)]
+enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Where the live input keeps a button of [`native_ev_codes::BUTTONS`].
+#[derive(Clone, Copy)]
+enum ButtonName {
+    /// A button of `GCDevicePhysicalInputState.buttons`, by its `GCInput` name.
+    Button(Option<&'static NSString>),
+    /// A direction of the `GCInputDirectionPad` d-pad.
+    DPad(Dir),
+}
+
+/// **[`native_ev_codes::BUTTONS`]' buttons in the live input**, in its order, which is
+/// `Gamepad::read`'s: the three are edited together. (A function, as the names are extern
+/// statics, which no `static` initializer can read; the `allow` is [`default_mode`]'s.)
+#[allow(unused_unsafe)]
+fn button_names() -> [ButtonName; native_ev_codes::BUTTONS.len()] {
+    use objc2_game_controller::*;
+    use ButtonName::{Button, DPad};
+    unsafe {
+        [
+            Button(GCInputButtonA),
+            Button(GCInputButtonB),
+            Button(GCInputButtonX),
+            Button(GCInputButtonY),
+            Button(GCInputLeftShoulder),
+            Button(GCInputRightShoulder),
+            Button(GCInputButtonOptions),
+            Button(GCInputButtonMenu),
+            Button(GCInputButtonHome),
+            Button(GCInputLeftThumbstickButton),
+            Button(GCInputRightThumbstickButton),
+            DPad(Dir::Up),
+            DPad(Dir::Down),
+            DPad(Dir::Left),
+            DPad(Dir::Right),
+        ]
+    }
 }
 
 #[derive(Debug)]
@@ -347,6 +408,9 @@ struct State {
 pub struct Gamepad {
     controller: Retained<GCController>,
     profile: Retained<GCExtendedGamepad>,
+    /// The same pad as GameController's live input, read only for when its inputs changed
+    /// ([`Gamepad::receipts`]): the profile's own `lastEventTimestamp` is wall time.
+    input: Retained<GCControllerLiveInput>,
     name: String,
     is_connected: bool,
     state: State,
@@ -472,9 +536,11 @@ impl Gamepad {
         let name = unsafe { controller.vendorName() }
             .map(|s| s.to_string())
             .unwrap_or_else(|| "Unknown Controller".to_owned());
+        let input = unsafe { controller.input() };
         let mut gamepad = Gamepad {
             controller,
             profile,
+            input,
             name,
             is_connected: true,
             state: State::default(),
@@ -536,45 +602,94 @@ impl Gamepad {
         state
     }
 
-    /// **When the OS received the pad's last report**, as wall time: the profile's
-    /// `lastEventTimestamp` (host uptime, the clock `NSProcessInfo.systemUptime` reads),
-    /// carried back from now by how long ago it was. Every event of one poll gets it, so
-    /// two inputs that changed between polls both read the later one's receipt.
+    /// **How long before now each button last changed, and the pad's last event**, as
+    /// GameController stamped them when it took the pad's report: the live input's
+    /// `lastPressedStateLatency` per button ([`button_names`]) and `lastEventLatency`
+    /// ([`change_age`]). Read only for the buttons `changed` marks, at the poll that saw them.
     ///
-    /// `None` when the stamp is not a plausible receipt: zero (no event yet), in the
-    /// future, or older than [`STALE_RECEIPT`]; the event then keeps the poll's time.
-    fn receipt(&self) -> Option<SystemTime> {
-        let at = unsafe { self.profile.lastEventTimestamp() };
-        let now = NSProcessInfo::processInfo().systemUptime();
-        receipt_age(at, now).and_then(|age| SystemTime::now().checked_sub(age))
+    /// Not the profile's `lastEventTimestamp`: measured on macOS 26.2 (a Backbone One,
+    /// 2026-12-05), it read 1796500043.6, seconds since 1970, while `systemUptime` read
+    /// 168797.0, so an age taken between them was negative and every event kept the poll's
+    /// time, as rydia's records showed (receipt to sample 35 us, every press). The live
+    /// input's stamps are on uptime and its latencies agree with it.
+    #[allow(unused_unsafe)]
+    fn receipts(
+        &self,
+        changed: &[bool],
+    ) -> (
+        [Option<Duration>; native_ev_codes::BUTTONS.len()],
+        Option<Duration>,
+    ) {
+        let input = &self.input;
+        let mut own = [None; native_ev_codes::BUTTONS.len()];
+        unsafe {
+            let buttons = input.buttons();
+            let dpad = objc2_game_controller::GCInputDirectionPad
+                .and_then(|n| input.dpads().objectForKeyedSubscript(n));
+            for ((slot, name), _) in own
+                .iter_mut()
+                .zip(button_names())
+                .zip(changed)
+                .filter(|(_, &c)| c)
+            {
+                let pressed: Option<Retained<AnyObject>> = match name {
+                    ButtonName::Button(n) => n
+                        .and_then(|n| buttons.objectForKeyedSubscript(n))
+                        .map(|b| b.pressedInput()),
+                    ButtonName::DPad(dir) => dpad.as_ref().map(|d| match dir {
+                        Dir::Up => d.up(),
+                        Dir::Down => d.down(),
+                        Dir::Left => d.left(),
+                        Dir::Right => d.right(),
+                    }),
+                };
+                *slot = pressed.and_then(|p| {
+                    let at: f64 = msg_send![&*p, lastPressedStateTimestamp];
+                    let latency: f64 = msg_send![&*p, lastPressedStateLatency];
+                    change_age(at, latency)
+                });
+            }
+            let pad = change_age(input.lastEventTimestamp(), input.lastEventLatency());
+            (own, pad)
+        }
     }
 
-    /// Read once and append an event for everything that moved.
+    /// Read once and append an event for everything that moved, each stamped when
+    /// GameController took the report that moved it ([`receipt`]).
     fn diff(&mut self, id: usize, out: &mut Vec<Event>) {
         let now = self.read();
-        let time = self.receipt().unwrap_or_else(crate::utils::time_now);
-        for (i, (&was, &is)) in self
-            .state
-            .buttons
-            .iter()
-            .zip(now.buttons.iter())
-            .enumerate()
-        {
-            if was != is {
-                let code = native_ev_codes::BUTTONS[i];
-                let event = if is {
-                    EventType::ButtonPressed(crate::EvCode(code))
-                } else {
-                    EventType::ButtonReleased(crate::EvCode(code))
-                };
-                out.push(Event { id, event, time });
-            }
+        let poll = crate::utils::time_now();
+        let changed: [bool; native_ev_codes::BUTTONS.len()] =
+            std::array::from_fn(|i| self.state.buttons[i] != now.buttons[i]);
+        let axes_moved = (self.state.axes.iter().zip(now.axes.iter()))
+            .any(|(was, is)| (was - is).abs() > AXIS_EPSILON);
+        if !changed.contains(&true) && !axes_moved {
+            self.state = now;
+            return;
+        }
+        let (own, pad) = self.receipts(&changed);
+        for (i, &is) in now.buttons.iter().enumerate().filter(|&(i, _)| changed[i]) {
+            let code = native_ev_codes::BUTTONS[i];
+            let event = if is {
+                EventType::ButtonPressed(crate::EvCode(code))
+            } else {
+                EventType::ButtonReleased(crate::EvCode(code))
+            };
+            out.push(Event {
+                id,
+                event,
+                time: receipt(poll, own[i], pad),
+            });
         }
         for (i, (&was, &is)) in self.state.axes.iter().zip(now.axes.iter()).enumerate() {
             if (was - is).abs() > AXIS_EPSILON {
                 let event =
                     EventType::AxisValueChanged(is, crate::EvCode(native_ev_codes::AXES[i]));
-                out.push(Event { id, event, time });
+                out.push(Event {
+                    id,
+                    event,
+                    time: receipt(poll, None, pad),
+                });
             }
         }
         self.state = now;
@@ -786,26 +901,45 @@ pub mod native_ev_codes {
 
 #[cfg(test)]
 mod tests {
-    use super::{receipt_age, STALE_RECEIPT};
-    use std::time::Duration;
+    use super::{change_age, receipt, STALE_RECEIPT};
+    use std::time::{Duration, SystemTime};
+
+    const MS: Duration = Duration::from_millis(1);
 
     #[test]
-    fn a_receipt_is_how_long_before_now_the_report_arrived() {
-        let age = receipt_age(100.0, 100.004).expect("4 ms ago is a receipt");
-        assert!((age.as_secs_f64() - 0.004).abs() < 1e-9, "{age:?}");
+    fn a_press_is_stamped_when_its_button_changed_not_at_the_poll() {
+        // The button changed 4 ms before the poll, and the pad reported again 1 ms before it.
+        let poll = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let own = change_age(100.0, 0.004);
+        let pad = change_age(100.003, 0.001);
+        let at = receipt(poll, own, pad);
+        assert_eq!(
+            poll.duration_since(at).unwrap().as_micros(),
+            4_000,
+            "the press is stamped 4 ms before the poll, when its button changed"
+        );
     }
 
     #[test]
-    fn a_stamp_that_is_no_receipt_answers_none() {
-        let stale = STALE_RECEIPT.as_secs_f64();
-        assert_eq!(receipt_age(0.0, 5.0), None, "no event yet");
-        assert_eq!(receipt_age(100.002, 100.0), None, "a stamp in the future");
+    fn a_change_with_no_stamp_of_its_own_takes_the_pads_then_the_polls() {
+        let poll = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        // Never changed since the pad connected: GameController's latency is then the uptime.
+        let own = change_age(0.0, 168_797.0);
+        assert_eq!(own, None);
         assert_eq!(
-            receipt_age(100.0, 100.0 + stale),
-            None,
-            "as old as STALE_RECEIPT"
+            receipt(poll, own, Some(2 * MS)),
+            poll - 2 * MS,
+            "the pad's last event"
         );
-        assert!(receipt_age(100.0, 100.0 + stale - 0.001).is_some());
-        assert_eq!(receipt_age(100.0, 100.0), Some(Duration::ZERO));
+        assert_eq!(receipt(poll, None, None), poll, "nothing stamped: the poll");
+    }
+
+    #[test]
+    fn a_latency_that_is_no_receipt_answers_none() {
+        let stale = STALE_RECEIPT.as_secs_f64();
+        assert_eq!(change_age(100.0, -0.001), None, "a stamp after now");
+        assert_eq!(change_age(100.0, stale), None, "as old as STALE_RECEIPT");
+        assert!(change_age(100.0, stale - 0.001).is_some());
+        assert_eq!(change_age(100.0, 0.0), Some(Duration::ZERO));
     }
 }

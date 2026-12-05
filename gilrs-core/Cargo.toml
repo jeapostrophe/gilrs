@@ -49,7 +49,7 @@ windows = { version = ">=0.44, <=0.61", optional = true, features = [
 # on macOS so the iPad's input path can be developed against a real pad on a
 # desktop, and a `[target.'cfg(...)']` header cannot itself be feature-gated.
 # `default-features = false` throughout — `objc2-game-controller`'s default turns
-# on all sixty-nine of its classes, and this needs eight.
+# on all sixty-nine of its classes, and this needs a few.
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -66,9 +66,6 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     # `NSRunLoop::currentMode` — how `pump_once` tells "nobody is running this
     # loop" from "a host is already inside a callback on it".
     "NSDictionary",
-    # `systemUptime`: now on the clock `GCPhysicalInputProfile.lastEventTimestamp`
-    # stamps receipts with (`Gamepad::receipt`).
-    "NSProcessInfo",
 ] }
 objc2-game-controller = { version = "0.3.2", default-features = false, features = [
     "GCController",
@@ -83,6 +80,18 @@ objc2-game-controller = { version = "0.3.2", default-features = false, features 
     # the only system-gesture-reserved button that is NOT on
     # `GCExtendedGamepad`. See `claim_system_gesture_buttons`.
     "GCXboxGamepad",
+    # `GCController.input` (iOS 17, macOS 14): the live input whose buttons carry the
+    # time of their own last change (`Gamepad::receipts`). The legacy profile's
+    # `lastEventTimestamp` is no receipt: it is wall time, not host uptime.
+    "GCControllerInput",
+    "GCDevicePhysicalInput",
+    "GCDevicePhysicalInputState",
+    "GCPhysicalInputElement",
+    "GCButtonElement",
+    "GCDirectionPadElement",
+    "GCPressedStateInput",
+    "GCLinearInput",
+    "GCInputNames",
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
